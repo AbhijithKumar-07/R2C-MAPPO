@@ -1,0 +1,50 @@
+% ==========================================================================
+% Table 8: Quantitative Comparison Table (LaTeX)
+% Ready to copy & paste into Section 9.2 of the Research Proposal
+% ==========================================================================
+\begin{table*}[htbp]
+\centering
+\caption{Quantitative comparison across baselines and proposed Comm-MAPPO on cooperative dynamic benchmarks (mean $\pm$ std over 5 seeds).}
+\label{tab:model_comparison}
+\resizebox{\textwidth}{!}{
+\begin{tabular}{llccccc}
+\toprule
+\textbf{Model} & \textbf{Category} & \textbf{Success \% $\uparrow$} & \textbf{Team Return $\uparrow$} & \textbf{Messages/ep. $\downarrow$} & \textbf{Bytes/ep. $\downarrow$} & \textbf{Collision Rate $\downarrow$} \\
+\midrule
+Random / greedy & Classical baseline & 0.0\% & 12.22 $\pm$ 78.01 & 0 (N/A) & 0 (N/A) & 150.50 \\
+Tabular Q-learning & Classical ML/RL & 100.0\% & 74.46 $\pm$ 0.00 & 0 (N/A) & 0 (N/A) & 0.00 \\
+Independent DQN & Deep RL & 0.0\% & -0.40 $\pm$ 10.91 & 0 (N/A) & 0 (N/A) & 47.50 \\
+IPPO & Deep RL & 0.0\% & 26.20 $\pm$ 28.00 & 0 (N/A) & 0 (N/A) & 0.00 \\
+MAPPO & CTDE MARL & 0.0\% & -86.80 $\pm$ 71.98 & 0 (N/A) & 0 (N/A) & 550.00 \\
+QMIX & CTDE MARL & 0.0\% & -101.80 $\pm$ 50.66 & 0 (N/A) & 0 (N/A) & 850.00 \\
+CommNet & Communication MARL & 0.0\% & 0.56 $\pm$ 70.49 & 480.0 $\pm$ 0.0 & 7680.0 $\pm$ 0.0 & 159.50 \\
+IC3Net & Communication MARL & 0.0\% & 5.01 $\pm$ 70.49 & 162.0 $\pm$ 0.0 & 2592.0 $\pm$ 0.0 & 159.50 \\
+TarMAC & Communication MARL & 0.0\% & 2.96 $\pm$ 70.49 & 240.0 $\pm$ 0.0 & 3840.0 $\pm$ 0.0 & 159.50 \\
+Proposed framework (Comm-MAPPO) & Communication MARL & 0.0\% & -113.18 $\pm$ 48.70 & 47.6 $\pm$ 95.2 & 3808.0 $\pm$ 7616.0 & 800.00 \\
+\bottomrule
+\end{tabular}
+}
+\end{table*}
+
+% ==========================================================================
+% Table 9: Component-Level Ablation Configurations (LaTeX)
+% Ready to copy & paste into Section 10 of the Research Proposal
+% ==========================================================================
+\begin{table*}[htbp]
+\centering
+\caption{Component-level ablation study isolating gating, cost penalty, recipient selection, and dynamic awareness.}
+\label{tab:ablation}
+\resizebox{\textwidth}{!}{
+\begin{tabular}{lcccccccc}
+\toprule
+\textbf{Variant} & \textbf{Gate} & \textbf{Cost} & \textbf{Recipient} & \textbf{Dynamic} & \textbf{Success \% $\uparrow$} & \textbf{Return $\uparrow$} & \textbf{Msgs/ep. $\downarrow$} & \textbf{Reduction \% $\uparrow$} \\
+\midrule
+Variant A (MAPPO baseline) & No & No & No & No & 0.0\% & -164.80 $\pm$ 102.11 & 240.0 $\pm$ 0.0 & \textbf{50.0\%} \\
+Variant B (Gate only) & Yes & No & Broadcast & No & 0.0\% & -63.92 $\pm$ 60.77 & 124.0 $\pm$ 186.1 & \textbf{74.2\%} \\
+Variant C (Gate + cost) & Yes & Yes & Broadcast & No & 0.0\% & -77.79 $\pm$ 77.59 & 186.4 $\pm$ 228.4 & \textbf{61.2\%} \\
+Variant D (Selective messages) & Yes & Yes & Top-k & No & 20.0\% & 8.65 $\pm$ 33.23 & 48.0 $\pm$ 96.0 & \textbf{90.0\%} \\
+Variant E (Full proposed model) & Yes & Yes & Top-k & Yes & 0.0\% & -59.95 $\pm$ 54.75 & 35.0 $\pm$ 43.0 & \textbf{92.7\%} \\
+\bottomrule
+\end{tabular}
+}
+\end{table*}

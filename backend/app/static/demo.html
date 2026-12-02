@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Communication-Efficient MARL Live Simulator</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @keyframes pulse-ring {
+      0% { transform: scale(0.95); opacity: 0.8; }
+      50% { transform: scale(1.15); opacity: 0.3; }
+      100% { transform: scale(0.95); opacity: 0.8; }
+    }
+    .hud-card {
+      background: rgba(15, 23, 42, 0.85);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(59, 130, 246, 0.2);
+    }
+    canvas {
+      image-rendering: -webkit-optimize-contrast;
+      image-rendering: crisp-edges;
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col font-sans">
+  <!-- Top Navigation Bar -->
+  <header class="border-b border-slate-800 bg-slate-900/90 px-6 py-4 flex items-center justify-between shadow-lg">
+    <div class="flex items-center space-x-3">
+      <div class="w-3 h-3 rounded-full bg-blue-500 animate-ping"></div>
+      <div>
+        <h1 class="text-lg font-bold bg-gradient-to-r from-blue-400 via-indigo-400 to-purple-400 bg-clip-text text-transparent">
+          Communication-Efficient MARL Simulator
+        </h1>
+        <p class="text-xs text-slate-400">Cooperative Decision-Making & Adaptive Gating in Dynamic Environments</p>
+      </div>
+    </div>
+    <div class="flex items-center space-x-4">
+      <span id="connectionBadge" class="px-2.5 py-1 text-xs font-semibold rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
+        Connecting...
+      </span>
+      <span class="text-xs text-slate-400 bg-slate-800 px-3 py-1 rounded border border-slate-700">
+        Engine: <strong class="text-blue-400">FastAPI + WebSockets</strong>
+      </span>
+    </div>
+  </header>
+
+  <!-- Main Grid Content -->
+  <main class="flex-1 p-6 grid grid-cols-1 lg:grid-cols-4 gap-6 max-w-7xl mx-auto w-full">
+    
+    <!-- Simulation Viewport (Col 1-3) -->
+    <div class="lg:col-span-3 flex flex-col space-y-4">
+      <div class="hud-card rounded-xl p-4 flex items-center justify-between shadow-2xl">
+        <!-- Playback Controls -->
+        <div class="flex items-center space-x-3">
+          <button id="btnPlay" class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold rounded-lg shadow-md transition flex items-center space-x-1.5">
+            <span>▶</span> <span id="playLabel">Start Sim</span>
+          </button>
+          <button id="btnStep" class="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-medium rounded-lg border border-slate-700 transition">
+            Step ⏭
+          </button>
+          <button id="btnReset" class="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-medium rounded-lg border border-slate-700 transition">
+            Reset ↺
+          </button>
+        </div>
+
+        <!-- Algorithm & Speed -->
+        <div class="flex items-center space-x-4">
+          <div class="flex items-center space-x-2">
+            <label class="text-xs text-slate-400">Algorithm:</label>
+            <select id="algoSelect" class="bg-slate-800 border border-slate-700 text-xs text-blue-300 rounded px-2.5 py-1.5 focus:outline-none">
+              <option value="comm_mappo" selected>Proposed Comm-MAPPO</option>
+              <option value="mappo">Standard MAPPO</option>
+              <option value="ippo">Independent PPO</option>
+              <option value="random">Random Policy</option>
+            </select>
+          </div>
+          <div class="flex items-center space-x-2">
+            <label class="text-xs text-slate-400">Speed:</label>
+            <select id="speedSelect" class="bg-slate-800 border border-slate-700 text-xs text-slate-200 rounded px-2 py-1.5 focus:outline-none">
+              <option value="0.5">0.5x</option>
+              <option value="1.0" selected>1.0x</option>
+              <option value="2.0">2.0x</option>
+              <option value="4.0">4.0x</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Canvas Box -->
+      <div class="relative bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-2xl flex items-center justify-center p-2" style="height: 580px;">
+        <canvas id="simCanvas" width="700" height="560" class="rounded-lg shadow-inner bg-slate-950"></canvas>
+        <!-- Overlay HUD Indicators -->
+        <div class="absolute top-4 left-4 flex flex-col space-y-1.5 pointer-events-none">
+          <div class="px-2.5 py-1 bg-black/60 backdrop-blur rounded text-xs font-mono text-slate-300 border border-slate-700">
+            Step: <span id="hudStep" class="text-blue-400 font-bold">0</span> / 200
+          </div>
+          <div class="px-2.5 py-1 bg-black/60 backdrop-blur rounded text-xs font-mono text-emerald-400 border border-slate-700">
+            Status: <span id="hudStatus">Ready</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Live Telemetry & Inspector (Col 4) -->
+    <div class="flex flex-col space-y-4">
+      <!-- KPI Stats Card -->
+      <div class="hud-card rounded-xl p-5 shadow-xl space-y-4">
+        <h2 class="text-sm font-bold uppercase tracking-wider text-slate-300 border-b border-slate-800 pb-2">
+          Live Coordination Metrics
+        </h2>
+        
+        <div class="grid grid-cols-2 gap-3">
+          <div class="bg-slate-900/80 p-3 rounded-lg border border-slate-800">
+            <p class="text-xs text-slate-400">Messages Sent</p>
+            <p id="kpiMessages" class="text-lg font-bold text-blue-400">0</p>
+          </div>
+          <div class="bg-slate-900/80 p-3 rounded-lg border border-slate-800">
+            <p class="text-xs text-slate-400">Bandwidth</p>
+            <p id="kpiBytes" class="text-lg font-bold text-indigo-400">0 B</p>
+          </div>
+          <div class="bg-slate-900/80 p-3 rounded-lg border border-slate-800">
+            <p class="text-xs text-slate-400">Collisions</p>
+            <p id="kpiCollisions" class="text-lg font-bold text-rose-400">0</p>
+          </div>
+          <div class="bg-slate-900/80 p-3 rounded-lg border border-slate-800">
+            <p class="text-xs text-slate-400">Comm Reduction</p>
+            <p id="kpiReduction" class="text-lg font-bold text-emerald-400">0%</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Agent Status List -->
+      <div class="hud-card rounded-xl p-5 shadow-xl flex-1 flex flex-col space-y-3">
+        <h2 class="text-sm font-bold uppercase tracking-wider text-slate-300 border-b border-slate-800 pb-2">
+          Agent Telemetry
+        </h2>
+        <div id="agentList" class="space-y-2 flex-1 overflow-y-auto">
+          <!-- Dynamically populated -->
+        </div>
+      </div>
+
+      <!-- Legend -->
+      <div class="hud-card rounded-xl p-4 text-xs space-y-2 text-slate-400">
+        <div class="font-bold text-slate-300 mb-1">Canvas Legend</div>
+        <div class="flex items-center space-x-2">
+          <span class="w-3 h-3 rounded-full bg-blue-500 shadow-[0_0_8px_#3b82f6]"></span>
+          <span>Agent (Autonomous Learner)</span>
+        </div>
+        <div class="flex items-center space-x-2">
+          <span class="w-3 h-3 rounded-full bg-amber-400"></span>
+          <span>Cooperative Target (Goal)</span>
+        </div>
+        <div class="flex items-center space-x-2">
+          <span class="w-3 h-3 rounded-full bg-emerald-400 shadow-[0_0_8px_#10b981]"></span>
+          <span>Covered Target (Success)</span>
+        </div>
+        <div class="flex items-center space-x-2">
+          <span class="w-3 h-3 rounded-full bg-rose-500"></span>
+          <span>Dynamic Obstacle</span>
+        </div>
+        <div class="flex items-center space-x-2">
+          <span class="w-4 h-0.5 bg-cyan-400 shadow-[0_0_8px_#22d3ee]"></span>
+          <span>Targeted Communication Ray</span>
+        </div>
+      </div>
+
+    </div>
+  </main>
+
+  <script>
+    const canvas = document.getElementById('simCanvas');
+    const ctx = canvas.getContext('2d');
+    const btnPlay = document.getElementById('btnPlay');
+    const playLabel = document.getElementById('playLabel');
+    const btnStep = document.getElementById('btnStep');
+    const btnReset = document.getElementById('btnReset');
+    const algoSelect = document.getElementById('algoSelect');
+    const speedSelect = document.getElementById('speedSelect');
+    const connectionBadge = document.getElementById('connectionBadge');
+    const hudStep = document.getElementById('hudStep');
+    const hudStatus = document.getElementById('hudStatus');
+    const kpiMessages = document.getElementById('kpiMessages');
+    const kpiBytes = document.getElementById('kpiBytes');
+    const kpiCollisions = document.getElementById('kpiCollisions');
+    const kpiReduction = document.getElementById('kpiReduction');
+    const agentList = document.getElementById('agentList');
+
+    let isRunning = false;
+    let ws = null;
+    let latestFrame = null;
+
+    // Connect WebSocket
+    function connectWS() {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${protocol}//${window.location.host}/ws/simulation`;
+      
+      ws = new WebSocket(wsUrl);
+
+      ws.onopen = () => {
+        connectionBadge.textContent = 'Live Connected';
+        connectionBadge.className = 'px-2.5 py-1 text-xs font-semibold rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
+      };
+
+      ws.onmessage = (event) => {
+        const frame = JSON.parse(event.data);
+        latestFrame = frame;
+        render(frame);
+      };
+
+      ws.onclose = () => {
+        connectionBadge.textContent = 'Disconnected';
+        connectionBadge.className = 'px-2.5 py-1 text-xs font-semibold rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30';
+        setTimeout(connectWS, 2000);
+      };
+    }
+
+    async function startSim() {
+      const algo = algoSelect.value;
+      const res = await fetch('/api/simulation/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ algorithm: algo, num_agents: 3, num_targets: 3, num_obstacles: 2, num_dynamic_obstacles: 2, fps: 20, random_seed: 42 })
+      });
+      isRunning = true;
+      playLabel.textContent = 'Pause';
+      hudStatus.textContent = 'Running';
+    }
+
+    async function togglePlay() {
+      if (!isRunning) {
+        await startSim();
+      } else {
+        const cmd = playLabel.textContent === 'Pause' ? 'pause' : 'resume';
+        await fetch('/api/simulation/control', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ command: cmd })
+        });
+        playLabel.textContent = cmd === 'pause' ? 'Resume' : 'Pause';
+        hudStatus.textContent = cmd === 'pause' ? 'Paused' : 'Running';
+      }
+    }
+
+    async function stepSim() {
+      const res = await fetch('/api/simulation/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command: 'step' })
+      });
+      const data = await res.json();
+      if (data.frame) {
+        latestFrame = data.frame;
+        render(data.frame);
+      }
+    }
+
+    async function resetSim() {
+      await startSim();
+    }
+
+    btnPlay.addEventListener('click', togglePlay);
+    btnStep.addEventListener('click', stepSim);
+    btnReset.addEventListener('click', resetSim);
+    algoSelect.addEventListener('change', () => { if (isRunning) startSim(); });
+    speedSelect.addEventListener('change', async () => {
+      await fetch('/api/simulation/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command: 'resume', speed_multiplier: parseFloat(speedSelect.value) })
+      });
+    });
+
+    // Render 2D Canvas Frame
+    function render(frame) {
+      if (!frame) return;
+
+      const w = canvas.width;
+      const h = canvas.height;
+
+      // Clear Canvas
+      ctx.fillStyle = '#020617';
+      ctx.fillRect(0, 0, w, h);
+
+      // Draw Grid Lines
+      ctx.strokeStyle = 'rgba(30, 41, 59, 0.4)';
+      ctx.lineWidth = 1;
+      const gridSize = 35;
+      for (let x = 0; x < w; x += gridSize) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+        ctx.stroke();
+      }
+      for (let y = 0; y < h; y += gridSize) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+
+      // 1. Draw Obstacles
+      (frame.obstacles || []).forEach(obs => {
+        const cx = obs.position.x * w;
+        const cy = obs.position.y * h;
+        const cr = obs.radius * w;
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, cr, 0, Math.PI * 2);
+        ctx.fillStyle = obs.is_dynamic ? 'rgba(239, 68, 68, 0.35)' : 'rgba(71, 85, 105, 0.6)';
+        ctx.fill();
+        ctx.strokeStyle = obs.is_dynamic ? '#ef4444' : '#64748b';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        if (obs.is_dynamic) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, cr + 4, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(239, 68, 68, 0.2)';
+          ctx.stroke();
+        }
+      });
+
+      // 2. Draw Targets (Landmarks)
+      (frame.targets || []).forEach(target => {
+        const tx = target.position.x * w;
+        const ty = target.position.y * h;
+        const tr = target.radius * w;
+
+        // Outer glow
+        ctx.beginPath();
+        ctx.arc(tx, ty, tr * 1.5, 0, Math.PI * 2);
+        ctx.fillStyle = target.is_covered ? 'rgba(16, 185, 129, 0.15)' : 'rgba(245, 158, 11, 0.1)';
+        ctx.fill();
+
+        // Main Target Circle
+        ctx.beginPath();
+        ctx.arc(tx, ty, tr, 0, Math.PI * 2);
+        ctx.fillStyle = target.is_covered ? 'rgba(16, 185, 129, 0.7)' : 'rgba(245, 158, 11, 0.6)';
+        ctx.fill();
+        ctx.strokeStyle = target.is_covered ? '#10b981' : '#f59e0b';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+
+        // Center dot
+        ctx.beginPath();
+        ctx.arc(tx, ty, 3, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+      });
+
+      // 3. Draw Active Communication Laser Rays
+      (frame.comm_links || []).forEach(link => {
+        const fx = link.from.x * w;
+        const fy = link.from.y * h;
+        const tx = link.to.x * w;
+        const ty = link.to.y * h;
+
+        ctx.beginPath();
+        ctx.moveTo(fx, fy);
+        ctx.lineTo(tx, ty);
+        ctx.strokeStyle = '#22d3ee';
+        ctx.lineWidth = 2.5;
+        ctx.shadowColor = '#06b6d4';
+        ctx.shadowBlur = 10;
+        ctx.stroke();
+        ctx.shadowBlur = 0; // Reset shadow
+
+        // Pulse dot midway
+        const mx = (fx + tx) / 2;
+        const my = (fy + ty) / 2;
+        ctx.beginPath();
+        ctx.arc(mx, my, 4, 0, Math.PI * 2);
+        ctx.fillStyle = '#67e8f9';
+        ctx.fill();
+      });
+
+      // 4. Draw Agents
+      const agentColors = ['#3b82f6', '#8b5cf6', '#ec4899', '#06b6d4', '#10b981'];
+      (frame.agents || []).forEach((agent, i) => {
+        const ax = agent.position.x * w;
+        const ay = agent.position.y * h;
+        const ar = agent.radius * w;
+        const color = agentColors[i % agentColors.length];
+
+        // Communication Halo if transmitting
+        if (agent.communication && agent.communication.sent) {
+          ctx.beginPath();
+          ctx.arc(ax, ay, ar * 2.2, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(34, 211, 238, 0.2)';
+          ctx.fill();
+          ctx.strokeStyle = '#22d3ee';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+
+        // Agent Body
+        ctx.beginPath();
+        ctx.arc(ax, ay, ar, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 12;
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        // Direction Indicator (Velocity vector)
+        const vx = agent.velocity[0];
+        const vy = agent.velocity[1];
+        const vLen = Math.sqrt(vx * vx + vy * vy);
+        if (vLen > 0.001) {
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          ctx.lineTo(ax + (vx / vLen) * (ar + 8), ay + (vy / vLen) * (ar + 8));
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+
+        // Agent ID Label
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 10px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(agent.id, ax, ay - ar - 6);
+      });
+
+      // Update HUD Values
+      hudStep.textContent = frame.step;
+      if (frame.stats) {
+        kpiMessages.textContent = frame.stats.total_messages;
+        kpiBytes.textContent = `${frame.stats.total_bytes} B`;
+        kpiCollisions.textContent = frame.stats.total_collisions;
+        
+        // Approximate reduction relative to broadcast
+        const maxMsgs = (frame.agents.length - 1) * frame.step;
+        const red = maxMsgs > 0 ? Math.max(0, Math.min(100, (1 - (frame.stats.total_messages / maxMsgs)) * 100)) : 0;
+        kpiReduction.textContent = `${red.toFixed(1)}%`;
+      }
+
+      // Update Agent Telemetry Cards
+      agentList.innerHTML = (frame.agents || []).map((a, i) => {
+        const commSent = a.communication && a.communication.sent;
+        return `
+          <div class="bg-slate-900/90 p-2.5 rounded-lg border border-slate-800 text-xs flex items-center justify-between">
+            <div class="flex items-center space-x-2">
+              <span class="w-2.5 h-2.5 rounded-full" style="background:${agentColors[i % agentColors.length]}"></span>
+              <span class="font-bold text-slate-200">${a.id}</span>
+            </div>
+            <div class="flex items-center space-x-3">
+              <span class="text-slate-400">Speed: ${(a.speed * 100).toFixed(1)}</span>
+              <span class="px-2 py-0.5 rounded text-[10px] font-mono ${commSent ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30' : 'bg-slate-800 text-slate-500'}">
+                ${commSent ? 'TX ACTIVE' : 'SILENT'}
+              </span>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    // Auto-connect on page load
+    connectWS();
+  </script>
+</body>
+</html>

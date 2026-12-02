@@ -1,0 +1,77 @@
+{
+  "phase_11_perturbation": {
+    "0.0": {
+      "mean_return": -181.00000000000017,
+      "std_return": 2.842170943040401e-14,
+      "success_rate": 0.0,
+      "collision_rate": 130.0,
+      "messages_ep": 0.0
+    },
+    "0.1": {
+      "mean_return": -181.00000000000017,
+      "std_return": 2.842170943040401e-14,
+      "success_rate": 0.0,
+      "collision_rate": 130.0,
+      "messages_ep": 0.0
+    },
+    "0.2": {
+      "mean_return": -181.00000000000017,
+      "std_return": 2.842170943040401e-14,
+      "success_rate": 0.0,
+      "collision_rate": 130.0,
+      "messages_ep": 0.0
+    },
+    "0.3": {
+      "mean_return": -181.00000000000017,
+      "std_return": 2.842170943040401e-14,
+      "success_rate": 0.0,
+      "collision_rate": 130.0,
+      "messages_ep": 0.0
+    },
+    "0.5": {
+      "mean_return": -181.00000000000017,
+      "std_return": 2.842170943040401e-14,
+      "success_rate": 0.0,
+      "collision_rate": 130.0,
+      "messages_ep": 0.0
+    }
+  },
+  "phase_12_scalability": {
+    "2": {
+      "comm_mappo_msgs": 8.0,
+      "comm_mappo_bytes": 128.0,
+      "broadcast_msgs": 160.0,
+      "broadcast_bytes": 2560.0,
+      "reduction_pct": 95.0,
+      "mean_return": -224.3999999999999,
+      "collision_rate": 110.0
+    },
+    "3": {
+      "comm_mappo_msgs": 29.0,
+      "comm_mappo_bytes": 464.0,
+      "broadcast_msgs": 480.0,
+      "broadcast_bytes": 7680.0,
+      "reduction_pct": 93.95833333333333,
+      "mean_return": 82.95,
+      "collision_rate": 0.0
+    },
+    "5": {
+      "comm_mappo_msgs": 0.0,
+      "comm_mappo_bytes": 0.0,
+      "broadcast_msgs": 1600.0,
+      "broadcast_bytes": 25600.0,
+      "reduction_pct": 100.0,
+      "mean_return": -362.00000000000034,
+      "collision_rate": 176.0
+    },
+    "8": {
+      "comm_mappo_msgs": 0.0,
+      "comm_mappo_bytes": 0.0,
+      "broadcast_msgs": 4480.0,
+      "broadcast_bytes": 71680.0,
+      "reduction_pct": 100.0,
+      "mean_return": -3231.999999999998,
+      "collision_rate": 1608.0
+    }
+  }
+}
