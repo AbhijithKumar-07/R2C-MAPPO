@@ -215,8 +215,14 @@ export default function SimulationPage() {
           <select
             value={algorithm}
             onChange={(e) => {
-              setAlgorithm(e.target.value);
-              handleReset({ alg: e.target.value });
+              const nextAlg = e.target.value;
+              setAlgorithm(nextAlg);
+              const matched = checkpoints.find(
+                (c) => c.file_path.includes(`/${nextAlg}/`) || c.file_path.includes(`\\${nextAlg}\\`)
+              );
+              const nextCkpt = matched ? matched.file_path : "";
+              setSelectedCkpt(nextCkpt);
+              handleReset({ alg: nextAlg, ckpt: nextCkpt });
             }}
             className="bg-white border border-slate-200/80 text-slate-800 text-xs font-medium rounded-2xl px-3 py-1.5 shadow-xs"
           >
@@ -225,6 +231,7 @@ export default function SimulationPage() {
             <option value="ic3net_mappo">IC3Net-Style MAPPO</option>
             <option value="tarmac_mappo">TarMAC-Style MAPPO</option>
             <option value="tgn_apc_mappo">TGN-APC-Style MAPPO</option>
+            <option value="ma_dyrolt_mappo">MA-DyRoLT-Style MAPPO</option>
             <option value="mappo">MAPPO (No Comm)</option>
             <option value="ippo">IPPO</option>
           </select>
