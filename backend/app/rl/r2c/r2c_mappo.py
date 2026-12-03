@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+import random
 import numpy as np
 import torch
 import torch.nn as nn
@@ -758,16 +759,37 @@ class R2CMAPPOPolicy:
                 risk_losses.append(float(risk_loss.item()))
                 entropies.append(float(entropy.mean().item()))
 
-        return {
+        # Compute explained variance over valid buffer entries
+        m_valid = buffer.active_masks[: buffer.step].reshape(-1) > 0.5
+        if np.any(m_valid):
+            y_true = buffer.returns[: buffer.step].reshape(-1)[m_valid]
+            y_pred = buffer.values[: buffer.step].reshape(-1)[m_valid]
+            var_y = float(np.var(y_true))
+            ev = float(1.0 - np.var(y_true - y_pred) / (var_y + 1e-8)) if var_y > 1e-8 else 0.0
+        else:
+            ev = 0.0
+
+        metrics_out = {
             "actor_loss": float(np.mean(actor_losses)) if actor_losses else 0.0,
             "critic_loss": float(np.mean(critic_losses)) if critic_losses else 0.0,
             "comm_loss": float(np.mean(comm_losses)) if comm_losses else 0.0,
             "risk_loss": float(np.mean(risk_losses)) if risk_losses else 0.0,
             "entropy": float(np.mean(entropies)) if entropies else 0.0,
+            "explained_variance": ev,
         }
+        for k, v in metrics_out.items():
+            if not np.isfinite(v):
+                raise FloatingPointError(f"Non-finite training metric detected in {self.name}: {k}={v}")
+        return metrics_out
 
     def save_checkpoint(self, path: Path, metadata: Optional[Dict[str, Any]] = None) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
+        rng_state = {
+            "python": random.getstate(),
+            "numpy": np.random.get_state(),
+            "torch_cpu": torch.get_rng_state(),
+            "torch_cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+        }
         torch.save(
             {
                 "schema_version": "r2c_mappo_v2",
@@ -784,6 +806,7 @@ class R2CMAPPOPolicy:
                 "actor_optimizer": self.actor_optimizer.state_dict(),
                 "comm_optimizer": self.comm_optimizer.state_dict(),
                 "critic_optimizer": self.critic_optimizer.state_dict(),
+                "rng_state": rng_state,
                 "total_steps": self.total_steps,
                 "total_episodes": self.total_episodes,
                 "metadata": metadata or {},
@@ -797,6 +820,7 @@ class R2CMAPPOPolicy:
         path: Path,
         device: torch.device = torch.device("cpu"),
         load_optimizers: bool = True,
+        restore_rng: bool = False,
     ) -> R2CMAPPOPolicy:
         ckpt = torch.load(path, map_location=device, weights_only=False)
         cfg = R2CConfig(**ckpt["config"])
@@ -817,6 +841,19 @@ class R2CMAPPOPolicy:
             except Exception:
                 pass
             policy.critic_optimizer.load_state_dict(ckpt["critic_optimizer"])
+        if restore_rng and isinstance(ckpt.get("rng_state"), dict):
+            rng = ckpt["rng_state"]
+            try:
+                if "python" in rng:
+                    random.setstate(rng["python"])
+                if "numpy" in rng:
+                    np.random.set_state(rng["numpy"])
+                if "torch_cpu" in rng:
+                    torch.set_rng_state(rng["torch_cpu"].cpu())
+                if torch.cuda.is_available() and rng.get("torch_cuda"):
+                    torch.cuda.set_rng_state_all([t.cpu() for t in rng["torch_cuda"]])
+            except Exception:
+                pass
         policy.total_steps = int(ckpt.get("total_steps", 0))
         policy.total_episodes = int(ckpt.get("total_episodes", 0))
         return policy

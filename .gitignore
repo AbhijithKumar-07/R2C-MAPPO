@@ -29,6 +29,8 @@ logs/
 artifacts/runs/
 artifacts/**/checkpoints/latest.pt
 artifacts/ablation/**/checkpoints/*.pt
+artifacts/research_suite/runs_250k/**/checkpoints/*.pt
+artifacts/research_suite/runs_500k/**/checkpoints/*.pt
 artifacts/verify_r2c/
 artifacts/sanity_r2c_12k/
 

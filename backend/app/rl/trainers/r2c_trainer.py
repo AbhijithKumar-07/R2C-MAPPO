@@ -52,7 +52,7 @@ class TrainRunConfig:
 
 def build_policy_for_run(cfg: TrainRunConfig, obs_dim: int, state_dim: int, device: torch.device) -> R2CMAPPOPolicy:
     if cfg.resume_from:
-        return R2CMAPPOPolicy.load_checkpoint(Path(cfg.resume_from), device=device, load_optimizers=True)
+        return R2CMAPPOPolicy.load_checkpoint(Path(cfg.resume_from), device=device, load_optimizers=True, restore_rng=True)
 
     r2c_cfg = R2CConfig.preset(
         algorithm=cfg.algorithm,
@@ -225,6 +225,7 @@ class HeadlessMARLTrainer:
         best_ckpt_path = self.ckpt_dir / "best_val.pt"
         latest_ckpt_path = self.ckpt_dir / "latest.pt"
 
+        start_total_steps = total_env_steps
         ep_accum_reward = np.zeros(E, dtype=np.float32)
 
         for offset in range(num_updates):
@@ -358,15 +359,23 @@ class HeadlessMARLTrainer:
                 mean_aoi_ms = float(np.mean(aoi_vals)) if aoi_vals else 0.0
 
             mean_ret = float(np.mean(recent_ep_returns[-20:])) if recent_ep_returns else float(np.mean(self.buffer.rewards[:self.buffer.step]) * self.cfg.rollout_steps)
+            return_std = float(np.std(recent_ep_returns[-20:], ddof=1)) if len(recent_ep_returns) > 1 else 0.0
             mean_orders = float(np.mean(recent_ep_orders[-20:])) if recent_ep_orders else 0.0
             mean_colls = float(np.mean(recent_ep_colls[-20:])) if recent_ep_colls else 0.0
             mean_comm_cost = float(np.mean(recent_ep_comm_cost[-20:])) if recent_ep_comm_cost else 0.0
+            elapsed_wall = max(time.time() - start_time, 1e-6)
+            fps = float((total_env_steps - start_total_steps) / elapsed_wall)
+
+            if not (np.isfinite(mean_ret) and np.isfinite(return_std)):
+                raise FloatingPointError(f"Non-finite episode return detected at upd={upd}: mean_ret={mean_ret}")
 
             log_row: Dict[str, Any] = {
                 "update": upd,
                 "env_steps": total_env_steps,
-                "wall_time_s": round(time.time() - start_time, 2),
+                "wall_time_s": round(elapsed_wall, 2),
+                "fps": round(fps, 1),
                 "mean_return": round(mean_ret, 4),
+                "return_std": round(return_std, 4),
                 "mean_orders": round(mean_orders, 3),
                 "mean_collisions": round(mean_colls, 3),
                 "actor_loss": round(losses["actor_loss"], 5),
@@ -374,6 +383,7 @@ class HeadlessMARLTrainer:
                 "comm_loss": round(losses["comm_loss"], 5),
                 "risk_loss": round(losses["risk_loss"], 5),
                 "entropy": round(losses["entropy"], 5),
+                "explained_variance": round(losses["explained_variance"], 4),
                 "mean_pdr": round(mean_pdr, 4) if mean_pdr is not None else None,
                 "mean_attempted_msgs": round(mean_att_msgs, 2),
                 "mean_gate_prob": round(float(np.mean(rollout_gate_probs)) if rollout_gate_probs else 0.0, 4),
@@ -392,16 +402,21 @@ class HeadlessMARLTrainer:
                 log_row["val_pdr"] = val_res["pdr_stats"]["mean"]
                 if val_res["mean_return"] >= best_val_return:
                     best_val_return = val_res["mean_return"]
-                    self.policy.save_checkpoint(best_ckpt_path, metadata={"val": val_res, "update": upd})
-
-            if upd % self.cfg.checkpoint_interval_updates == 0 or offset == num_updates - 1:
-                self.policy.save_checkpoint(latest_ckpt_path, metadata={"update": upd})
+                    self.policy.save_checkpoint(best_ckpt_path, metadata={"val": val_res, "update": upd, "env_steps": total_env_steps})
 
             history.append(log_row)
+            if upd % self.cfg.checkpoint_interval_updates == 0 or offset == num_updates - 1:
+                self.policy.save_checkpoint(latest_ckpt_path, metadata={"update": upd, "env_steps": total_env_steps})
+                if offset == num_updates - 1:
+                    self.policy.save_checkpoint(self.ckpt_dir / "final.pt", metadata={"update": upd, "env_steps": total_env_steps})
+                elif self.cfg.checkpoint_interval_updates >= 16:
+                    self.policy.save_checkpoint(self.ckpt_dir / f"step_{total_env_steps}.pt", metadata={"update": upd, "env_steps": total_env_steps})
+                hist_file.write_text(json.dumps(history, indent=2))
+
             if self.progress_callback is not None:
                 self.progress_callback(log_row)
 
-        (self.out_dir / "train_history.json").write_text(json.dumps(history, indent=2))
+        hist_file.write_text(json.dumps(history, indent=2))
         return {
             "experiment_name": self.cfg.experiment_name,
             "algorithm": self.cfg.algorithm,
