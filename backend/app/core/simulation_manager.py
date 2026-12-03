@@ -177,6 +177,10 @@ class SimulationManager:
             "use_temporal_gru": loaded.config.use_temporal_gru,
             "use_event_trigger": loaded.config.use_event_trigger,
             "use_adaptive_topk": loaded.config.use_adaptive_topk,
+            "cache_mode": loaded.config.cache_mode,
+            "use_kinematic_fusion": loaded.config.use_kinematic_fusion,
+            "expose_risk_to_actor": loaded.config.expose_risk_to_actor,
+            "schema_version": "r2c_mappo_v3" if (loaded.config.use_kinematic_fusion or loaded.config.expose_risk_to_actor or loaded.config.use_unnorm_freshness_gate) else "r2c_mappo_v2",
         }
         if self.env is not None:
             self._init_policy_buffers()
@@ -278,6 +282,8 @@ class SimulationManager:
             use_cache=self.policy.config.use_message_cache if self.policy is not None else True,
             use_aoi=self.policy.config.use_aoi_features if self.policy is not None else True,
             use_stale_prediction=self.policy.config.use_stale_prediction if self.policy is not None else True,
+            cache_decay_alpha=self.policy.config.cache_decay_alpha if self.policy is not None else 0.25,
+            unnorm_freshness_gate=self.policy.config.use_unnorm_freshness_gate if self.policy is not None else False,
         )
         self.cache.reset(self.env.active_agent_ids)
         self._init_policy_buffers()

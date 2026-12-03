@@ -31,6 +31,7 @@ class ReliabilityAwareAdaptiveRouter(nn.Module):
         use_link_reliability: bool = True,
         fixed_k: int = 1,
         broadcast_mode: bool = False,
+        min_k_when_triggered: int = 0,
     ):
         super().__init__()
         self.hidden_dim = hidden_dim
@@ -40,6 +41,7 @@ class ReliabilityAwareAdaptiveRouter(nn.Module):
         self.use_link_reliability = use_link_reliability
         self.fixed_k = max(int(fixed_k), 0)
         self.broadcast_mode = broadcast_mode
+        self.min_k_when_triggered = max(int(min_k_when_triggered), 0)
 
         # Pairwise candidate scorer: [z_i, cand_feat_ij] -> scalar score S_ij
         self.pair_scorer = nn.Sequential(
@@ -106,10 +108,13 @@ class ReliabilityAwareAdaptiveRouter(nn.Module):
         inp = torch.cat([latent, max_risk, mean_rel, mean_unc, mean_aoi], dim=-1)
         logits = self.count_head(inp)
 
-        # Mask K values greater than available eligible candidates
+        # Mask K values greater than available eligible candidates (and < min_k when enabled)
         avail = cand_masks.sum(dim=-1, keepdim=True)  # (B, 1)
         k_grid = torch.arange(self.max_recipients + 1, device=latent.device).unsqueeze(0)
         logits = logits.masked_fill(k_grid > avail, -1e9)
+        if self.min_k_when_triggered > 0:
+            min_req = torch.clamp(avail, max=float(self.min_k_when_triggered))
+            logits = logits.masked_fill(k_grid < min_req, -1e9)
         return Categorical(logits=logits)
 
     def sample_routing(
@@ -168,9 +173,10 @@ class ReliabilityAwareAdaptiveRouter(nn.Module):
                     need_more, lp, torch.zeros_like(lp)
                 )
 
-            # Remove chosen candidate without replacement
-            for b_idx in torch.nonzero(need_more, as_tuple=False).squeeze(-1).tolist():
-                curr_mask[b_idx, int(chosen[b_idx].item())] = 0.0
+            # Remove chosen candidate without replacement (vectorized scatter)
+            row_upd = torch.ones_like(curr_mask)
+            row_upd.scatter_(1, chosen.unsqueeze(1), (~need_more).float().unsqueeze(1))
+            curr_mask = curr_mask * row_upd
 
         return k_decisions, k_log_probs, recipient_slots, recipient_log_probs
 
@@ -225,7 +231,8 @@ class ReliabilityAwareAdaptiveRouter(nn.Module):
             rec_lp = rec_lp + torch.where(active_m, lp, torch.zeros_like(lp))
             rec_ent = rec_ent + torch.where(active_m, ent, torch.zeros_like(ent))
 
-            for b_idx in torch.nonzero(active_m, as_tuple=False).squeeze(-1).tolist():
-                curr_mask[b_idx, int(safe_slot[b_idx].item())] = 0.0
+            row_upd = torch.ones_like(curr_mask)
+            row_upd.scatter_(1, safe_slot.unsqueeze(1), (~active_m).float().unsqueeze(1))
+            curr_mask = curr_mask * row_upd
 
         return k_lp, k_ent, rec_lp, rec_ent

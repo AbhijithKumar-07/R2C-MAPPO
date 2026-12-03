@@ -180,3 +180,42 @@ def test_pdr_undefined_when_zero_attempts():
     d = ch.metrics.to_dict()
     assert d["packet_delivery_ratio"] is None
     assert d["pdr_defined"] is False
+
+
+def test_unnorm_freshness_gate_decays_stale_payloads_and_is_fleet_invariant():
+    ch = StochasticChannelSimulator(ChannelConfig(channel_mode="ideal"))
+    ch.reset(["agent_0", "agent_1", "agent_2"], seed=9)
+    cache = AoIMessageCache(
+        message_dim=4,
+        cache_max_age_steps=10,
+        step_duration_ms=50.0,
+        use_cache=True,
+        use_aoi=True,
+        cache_decay_alpha=0.35,
+        unnorm_freshness_gate=True,
+    )
+    cache.reset(["agent_0", "agent_1", "agent_2"])
+    p_vec = np.ones(4, dtype=np.float32)
+
+    # Fresh packet at step 1 from agent_0 (and identical fresh packet from agent_2)
+    d1, _ = ch.step(
+        1,
+        [
+            {"sender": "agent_0", "receiver": "agent_1", "payload": p_vec, "state_summary": np.zeros(4, dtype=np.float32), "bytes": 32},
+            {"sender": "agent_2", "receiver": "agent_1", "payload": p_vec, "state_summary": np.zeros(4, dtype=np.float32), "bytes": 32},
+        ],
+    )
+    cache.update("agent_1", d1.get("agent_1", []), current_step=1)
+    agg_fresh = cache.aggregate_for_receiver("agent_1", ["agent_0", "agent_1", "agent_2"], current_step=1)
+    assert float(np.linalg.norm(agg_fresh["aggregated_message"])) > 1.8  # bounded near norm([1,1,1,1])=2.0
+    assert agg_fresh["fresh_gate"] > 0.95
+
+    # Compare N=1 vs N=2 fresh peers: magnitude must remain bounded and fleet-size invariant
+    agg_n1 = cache.aggregate_for_receiver("agent_1", ["agent_0", "agent_1"], current_step=1)
+    assert np.allclose(agg_n1["aggregated_message"], agg_fresh["aggregated_message"], atol=1e-4)
+
+    # At step 9 (AoI=8 steps): stale representations must genuinely attenuate well below 0.25 amplitude
+    cache.update("agent_1", [], current_step=9)
+    agg_stale = cache.aggregate_for_receiver("agent_1", ["agent_0", "agent_1", "agent_2"], current_step=9)
+    assert agg_stale["fresh_gate"] < 0.15
+    assert float(np.linalg.norm(agg_stale["aggregated_message"])) < 0.25 * float(np.linalg.norm(agg_fresh["aggregated_message"]))

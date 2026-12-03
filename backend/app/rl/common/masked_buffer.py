@@ -198,6 +198,7 @@ class MaskedMultiAgentRolloutBuffer:
 
         flat_adv = self.advantages[:T].reshape(-1)[active_idx]
         flat_ret = self.returns[:T].reshape(-1)[active_idx]
+        flat_val = self.values[:T].reshape(-1)[active_idx]
 
         adv_mean = float(np.mean(flat_adv))
         adv_std = float(np.std(flat_adv)) + 1e-8
@@ -225,4 +226,5 @@ class MaskedMultiAgentRolloutBuffer:
                 "risk_targets": torch.as_tensor(flat_risk_targets[sl], dtype=torch.float32, device=self.device),
                 "advantages": torch.as_tensor(norm_adv[sl], dtype=torch.float32, device=self.device),
                 "returns": torch.as_tensor(flat_ret[sl], dtype=torch.float32, device=self.device),
+                "old_values": torch.as_tensor(flat_val[sl], dtype=torch.float32, device=self.device),
             }

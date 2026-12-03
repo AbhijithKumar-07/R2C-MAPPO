@@ -27,12 +27,18 @@ class RiskInfoEventTrigger(nn.Module):
         init_bias: float = 0.35,
         min_cooldown_steps: int = 0,
         use_event_trigger: bool = True,
+        risk_prior_coef: float = 0.0,
+        risk_prior_ref: float = 0.25,
+        eval_threshold: float = 0.5,
     ):
         super().__init__()
         self.hidden_dim = hidden_dim
         self.trigger_extra_dim = trigger_extra_dim
         self.min_cooldown_steps = max(int(min_cooldown_steps), 0)
         self.use_event_trigger = use_event_trigger
+        self.risk_prior_coef = float(risk_prior_coef)
+        self.risk_prior_ref = float(risk_prior_ref)
+        self.eval_threshold = float(eval_threshold)
 
         self.net = nn.Sequential(
             nn.Linear(hidden_dim + trigger_extra_dim, 32),
@@ -83,7 +89,7 @@ class RiskInfoEventTrigger(nn.Module):
         mean_link_rel: torch.Tensor,
         cooldown_ready: torch.Tensor,
         deterministic: bool = False,
-        eval_threshold: float = 0.5,
+        eval_threshold: float | None = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         Returns:
@@ -103,11 +109,14 @@ class RiskInfoEventTrigger(nn.Module):
             mean_aoi_norm, mean_uncertainty, mean_link_rel, cooldown_ready,
         )
         logits = self.net(inp)
+        if self.risk_prior_coef != 0.0:
+            logits = logits + self.risk_prior_coef * (risk_score - self.risk_prior_ref)
         probs = torch.clamp(torch.sigmoid(logits), 1e-4, 1.0 - 1e-4)
         dist = Bernoulli(probs=probs)
 
+        thresh = self.eval_threshold if eval_threshold is None else float(eval_threshold)
         if deterministic:
-            decisions = (probs >= eval_threshold).float()
+            decisions = (probs >= thresh).float()
         else:
             decisions = dist.sample()
 
@@ -143,6 +152,8 @@ class RiskInfoEventTrigger(nn.Module):
             mean_aoi_norm, mean_uncertainty, mean_link_rel, cooldown_ready,
         )
         logits = self.net(inp)
+        if self.risk_prior_coef != 0.0:
+            logits = logits + self.risk_prior_coef * (risk_score - self.risk_prior_ref)
         probs = torch.clamp(torch.sigmoid(logits), 1e-4, 1.0 - 1e-4)
         dist = Bernoulli(probs=probs)
         dec_col = decisions.unsqueeze(-1) if decisions.dim() == 1 else decisions

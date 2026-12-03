@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+import copy
 import random
 import numpy as np
 import torch
@@ -67,6 +68,25 @@ class R2CConfig:
     cache_max_age_steps: int = 10
     step_duration_ms: float = 50.0
     comm_range: float = 10.0
+
+    # R2C-MAPPO v3 upgrade flags (all default to exact v2 behavior for checkpoint reproducibility)
+    cache_decay_alpha: float = 0.25
+    use_unnorm_freshness_gate: bool = False
+    cache_mode: str = "latent"  # "latent" | "raw_reencode" | "ema_target"
+    use_kinematic_fusion: bool = False
+    ema_encoder_tau: float = 0.05
+    invalidate_cache_on_update: bool = False
+    trigger_risk_prior_coef: float = 0.0
+    trigger_risk_prior_ref: float = 0.25
+    trigger_eval_threshold: float = 0.5
+    use_risk_aware_trigger_obj: bool = False
+    trigger_risk_adv_bonus: float = 0.5
+    router_min_k_when_triggered: int = 0
+    expose_risk_to_actor: bool = False
+    use_residual_mlp: bool = False
+    use_value_clip: bool = False
+    lr_schedule: str = "constant"  # "constant" | "cosine"
+    lr_min_factor: float = 0.15
 
     # PPO & optimization hyperparameters
     lr_actor: float = 3e-4
@@ -226,6 +246,7 @@ class R2CMAPPOPolicy:
             obs_dim=config.obs_dim,
             hidden_dim=config.hidden_dim,
             use_temporal_gru=config.use_temporal_gru,
+            use_residual_mlp=config.use_residual_mlp,
         ).to(device)
 
         self.risk_estimator = InteractionRiskEstimator(
@@ -238,6 +259,9 @@ class R2CMAPPOPolicy:
             hidden_dim=config.hidden_dim,
             min_cooldown_steps=config.min_cooldown_steps,
             use_event_trigger=config.use_event_trigger,
+            risk_prior_coef=config.trigger_risk_prior_coef,
+            risk_prior_ref=config.trigger_risk_prior_ref,
+            eval_threshold=config.trigger_eval_threshold,
         ).to(device)
 
         # Component 3: Reliability-Aware Adaptive Top-K Router
@@ -249,6 +273,7 @@ class R2CMAPPOPolicy:
             use_link_reliability=config.use_link_reliability,
             fixed_k=config.fixed_k,
             broadcast_mode=config.broadcast_mode,
+            min_k_when_triggered=config.router_min_k_when_triggered,
         ).to(device)
 
         # Component 4/5: Message Encoder & Stale-State Context Projector
@@ -257,14 +282,31 @@ class R2CMAPPOPolicy:
             message_dim=config.message_dim,
         ).to(device)
 
+        kin_dim = 8 if config.use_kinematic_fusion else 0
         self.context_projector = StaleStateContextProjector(
             message_dim=config.message_dim,
             context_dim=config.comm_context_dim,
             use_aoi_features=config.use_aoi_features,
+            kinematic_dim=kin_dim,
         ).to(device)
 
-        # Movement Actor: [z_i^t, proj(comm_context_i^t)] -> continuous 2D action
-        actor_in_dim = config.hidden_dim + (config.comm_context_dim if config.enable_comm else 0)
+        # Optional EMA target encoder for weight-stable cached latent messaging
+        self.target_temporal_encoder: Optional[TemporalContextEncoder] = None
+        self.target_message_encoder: Optional[R2CMessageEncoder] = None
+        if config.cache_mode == "ema_target":
+            self.target_temporal_encoder = copy.deepcopy(self.temporal_encoder).to(device)
+            self.target_message_encoder = copy.deepcopy(self.message_encoder).to(device)
+            for p in self.target_temporal_encoder.parameters():
+                p.requires_grad_(False)
+            for p in self.target_message_encoder.parameters():
+                p.requires_grad_(False)
+
+        # Movement Actor: [z_i^t, (proj(comm_context_i^t)), (risk_score, risk_unc)] -> continuous 2D action
+        actor_in_dim = (
+            config.hidden_dim
+            + (config.comm_context_dim if config.enable_comm else 0)
+            + (2 if config.expose_risk_to_actor else 0)
+        )
         self.actor = ContinuousActor(
             input_dim=actor_in_dim,
             action_dim=config.action_dim,
@@ -290,13 +332,55 @@ class R2CMAPPOPolicy:
         self.actor_optimizer = optim.Adam(actor_params, lr=config.lr_actor, eps=1e-5)
         self.comm_optimizer = optim.Adam(comm_params, lr=config.lr_comm, eps=1e-5)
         self.critic_optimizer = optim.Adam(self.critic.parameters(), lr=config.lr_critic, eps=1e-5)
+        self._base_lrs = {
+            "actor": float(config.lr_actor),
+            "comm": float(config.lr_comm),
+            "critic": float(config.lr_critic),
+        }
 
         self.total_steps: int = 0
         self.total_episodes: int = 0
 
+    @staticmethod
+    def _extract_raw_sender_features(obs_t: torch.Tensor, risk_score: torch.Tensor) -> torch.Tensor:
+        """Compact 12D decentralized physical/task/risk summary (same 80B wire budget as 12D latent)."""
+        kin_task = obs_t[:, [0, 1, 2, 3, 7, 8, 9, 10, 13, 14]]
+        min_lidar = obs_t[:, -2:-1]
+        return torch.cat([kin_task, risk_score, min_lidar], dim=-1)
+
+    def _build_actor_input(
+        self,
+        latent: torch.Tensor,
+        ctx_proj: Optional[torch.Tensor],
+        risk_score: torch.Tensor,
+        risk_unc: torch.Tensor,
+    ) -> torch.Tensor:
+        parts = [latent]
+        if self.config.enable_comm and ctx_proj is not None:
+            parts.append(ctx_proj)
+        if self.config.expose_risk_to_actor:
+            parts.append(torch.cat([risk_score.detach(), risk_unc.detach()], dim=-1))
+        return parts[0] if len(parts) == 1 else torch.cat(parts, dim=-1)
+
+    def update_lr_schedule(self, progress: float) -> None:
+        """Optional cosine LR annealing (only active when lr_schedule='cosine')."""
+        if self.config.lr_schedule != "cosine":
+            return
+        p = float(np.clip(progress, 0.0, 1.0))
+        min_f = float(np.clip(self.config.lr_min_factor, 0.01, 1.0))
+        scale = min_f + 0.5 * (1.0 - min_f) * (1.0 + float(np.cos(np.pi * p)))
+        for opt, key in (
+            (self.actor_optimizer, "actor"),
+            (self.comm_optimizer, "comm"),
+            (self.critic_optimizer, "critic"),
+        ):
+            new_lr = self._base_lrs[key] * scale
+            for pg in opt.param_groups:
+                pg["lr"] = new_lr
+
     @property
     def raw_comm_context_dim(self) -> int:
-        return self.config.message_dim + 4
+        return self.config.message_dim + 4 + (8 if self.config.use_kinematic_fusion else 0)
 
     def set_eval_mode(self) -> None:
         for mod in (
@@ -372,6 +456,8 @@ class R2CMAPPOPolicy:
         mean_rel_arr = np.ones((E, N, 1), dtype=np.float32)
         cooldown_arr = np.ones((E, N, 1), dtype=np.float32)
 
+        raw_reencode_slots: List[Tuple[int, int, List[np.ndarray], List[float], float]] = []
+
         for e_idx, env in enumerate(env_list):
             aids = env.active_agent_ids
             ch = channels[e_idx]
@@ -397,6 +483,16 @@ class R2CMAPPOPolicy:
                     ground_truth_positions=gt_positions,
                 )
                 rels = []
+                kin_sum = np.zeros(4, dtype=np.float32)
+                kin_weight_sum = 0.0
+                top_kin = np.zeros(4, dtype=np.float32)
+                top_urgency = -1.0
+                reencode_payloads: List[np.ndarray] = []
+                reencode_weights: List[float] = []
+
+                scale_p = max(env.config.sensor_range * 1.5, 1e-4)
+                scale_v = max(2.0 * env.config.max_agent_speed, 1e-6)
+
                 for o_aid in aids:
                     if o_aid == aid:
                         continue
@@ -408,14 +504,11 @@ class R2CMAPPOPolicy:
                     dist_true = float(np.linalg.norm(rob_j.pos - rob_i.pos))
                     in_comm_range = dist_true <= ch.config.comm_range
 
-                    if not in_comm_range:
-                        continue
-
                     if est_j is not None and est_j.has_data:
                         pos_j, vel_j = est_j.predicted_pos, est_j.predicted_vel
                         aoi_norm = float(np.clip(est_j.aoi_steps / max(self.config.cache_max_age_steps, 1), 0.0, 1.0))
                         unc_j = float(est_j.uncertainty)
-                    elif dist_true <= env.config.sensor_range:
+                    elif in_comm_range and dist_true <= env.config.sensor_range:
                         pos_j, vel_j = rob_j.pos, rob_j.vel
                         aoi_norm = 0.2
                         unc_j = 0.2
@@ -431,6 +524,26 @@ class R2CMAPPOPolicy:
                         combined_radius=rob_i.radius * 2.0,
                         sensor_range=env.config.sensor_range,
                     )
+
+                    if est_j is not None and est_j.has_data:
+                        w_j = agg.get("peer_weights", {}).get(o_aid, 1.0)
+                        if self.config.cache_mode == "raw_reencode":
+                            reencode_payloads.append(est_j.payload)
+                            reencode_weights.append(w_j)
+                        if self.config.use_kinematic_fusion:
+                            rel_d = np.clip((pos_j - rob_i.pos) / scale_p, -1.0, 1.0)
+                            rel_v = np.clip((vel_j - rob_i.vel) / scale_v, -1.0, 1.0)
+                            urg = w_j * (0.5 + r_ij)
+                            kin_vec = np.array([rel_d[0], rel_d[1], rel_v[0], rel_v[1]], dtype=np.float32)
+                            kin_sum += urg * kin_vec
+                            kin_weight_sum += urg
+                            if urg > top_urgency:
+                                top_urgency = urg
+                                top_kin = np.array([rel_d[0], rel_d[1], r_ij, 1.0 - aoi_norm], dtype=np.float32)
+
+                    if not in_comm_range:
+                        continue
+
                     link_rel, link_rec = ch.link_model.get_observable_link_features(aid, o_aid, t_step)
                     rels.append(link_rel)
 
@@ -445,20 +558,52 @@ class R2CMAPPOPolicy:
                 mean_unc_arr[e_idx, i, 0] = agg["mean_uncertainty"]
                 mean_rel_arr[e_idx, i, 0] = mean_rel
 
-                raw_comm_ctx[e_idx, i] = np.concatenate(
-                    [
-                        agg["aggregated_message"],
-                        np.array(
-                            [
-                                agg["mean_aoi_norm"],
-                                agg["mean_uncertainty"],
-                                agg["has_valid_cache"],
-                                mean_rel,
-                            ],
-                            dtype=np.float32,
-                        ),
-                    ]
-                )
+                if reencode_payloads:
+                    raw_reencode_slots.append(
+                        (e_idx, i, reencode_payloads, reencode_weights, float(agg.get("fresh_gate", 1.0)))
+                    )
+
+                base_parts = [
+                    agg["aggregated_message"],
+                    np.array(
+                        [
+                            agg["mean_aoi_norm"],
+                            agg["mean_uncertainty"],
+                            agg["has_valid_cache"],
+                            mean_rel,
+                        ],
+                        dtype=np.float32,
+                    ),
+                ]
+                if self.config.use_kinematic_fusion:
+                    f_gate = float(agg.get("fresh_gate", 1.0)) if self.config.use_unnorm_freshness_gate else 1.0
+                    if kin_weight_sum > 1e-6:
+                        kin_mean = (kin_sum / kin_weight_sum) * f_gate
+                        kin_top = top_kin * f_gate
+                    else:
+                        kin_mean = np.zeros(4, dtype=np.float32)
+                        kin_top = np.zeros(4, dtype=np.float32)
+                    base_parts.extend([kin_mean.astype(np.float32), kin_top.astype(np.float32)])
+                raw_comm_ctx[e_idx, i] = np.concatenate(base_parts)
+
+        # Freshly re-encode cached compact raw features using CURRENT message_encoder parameters (zero drift)
+        if self.config.cache_mode == "raw_reencode" and raw_reencode_slots:
+            flat_raw = np.concatenate([np.stack(item[2], axis=0) for item in raw_reencode_slots], axis=0)
+            with torch.no_grad():
+                enc_flat = self.message_encoder.encode_raw(
+                    torch.as_tensor(flat_raw, dtype=torch.float32, device=self.device)
+                ).cpu().numpy()
+            offset = 0
+            for e_idx, i, payloads, weights, f_gate in raw_reencode_slots:
+                k_cnt = len(payloads)
+                embs = enc_flat[offset : offset + k_cnt]
+                offset += k_cnt
+                w_arr = np.asarray(weights, dtype=np.float32)
+                w_norm = w_arr / (np.sum(w_arr) + 1e-8)
+                gate = f_gate if self.config.use_unnorm_freshness_gate else 1.0
+                raw_comm_ctx[e_idx, i, : self.config.message_dim] = (
+                    np.sum(embs * w_norm[:, None], axis=0) * gate
+                ).astype(np.float32)
 
         # Torch forward pass (batched over E*N)
         B = E * N
@@ -479,7 +624,7 @@ class R2CMAPPOPolicy:
 
             if self.config.enable_comm:
                 ctx_proj = self.context_projector(raw_ctx_t)
-                actor_inp = torch.cat([latent, ctx_proj], dim=-1)
+                actor_inp = self._build_actor_input(latent, ctx_proj, risk_score, risk_unc)
                 actions_t, action_lp_t = self.actor.act(actor_inp, deterministic=deterministic)
 
                 gate_dec_t, gate_prob_t, gate_lp_t, _ = self.event_trigger(
@@ -489,9 +634,20 @@ class R2CMAPPOPolicy:
                 k_dec_t, k_lp_t, rec_slots_t, rec_lp_t = self.router.sample_routing(
                     latent, cand_f_t, cand_m_t, deterministic=deterministic
                 )
-                messages_t = self.message_encoder(latent)
+                if self.config.cache_mode == "raw_reencode":
+                    messages_t = self._extract_raw_sender_features(obs_t, risk_score)
+                elif (
+                    self.config.cache_mode == "ema_target"
+                    and self.target_temporal_encoder is not None
+                    and self.target_message_encoder is not None
+                ):
+                    tgt_lat, _ = self.target_temporal_encoder(obs_t, hid_t)
+                    messages_t = self.target_message_encoder(tgt_lat)
+                else:
+                    messages_t = self.message_encoder(latent)
             else:
-                actions_t, action_lp_t = self.actor.act(latent, deterministic=deterministic)
+                actor_inp = self._build_actor_input(latent, None, risk_score, risk_unc)
+                actions_t, action_lp_t = self.actor.act(actor_inp, deterministic=deterministic)
                 gate_dec_t = torch.zeros(B, 1, device=self.device)
                 gate_prob_t = torch.zeros(B, 1, device=self.device)
                 gate_lp_t = torch.zeros(B, 1, device=self.device)
@@ -646,11 +802,8 @@ class R2CMAPPOPolicy:
                 latent, _ = self.temporal_encoder(obs, hidden)
                 risk_score, risk_unc, _ = self.risk_estimator(latent, obs)
 
-                if cfg.enable_comm:
-                    ctx_proj = self.context_projector(raw_ctx)
-                    actor_inp = torch.cat([latent, ctx_proj], dim=-1)
-                else:
-                    actor_inp = latent
+                ctx_proj = self.context_projector(raw_ctx) if cfg.enable_comm else None
+                actor_inp = self._build_actor_input(latent, ctx_proj, risk_score, risk_unc)
 
                 log_probs, entropy = self.actor.evaluate_actions(actor_inp, actions)
                 ratios = torch.exp(log_probs - old_action_lp)
@@ -672,7 +825,11 @@ class R2CMAPPOPolicy:
                 comm_loss = torch.tensor(0.0, device=self.device)
                 if cfg.enable_comm:
                     # Auxiliary kinematic/intent/risk reconstruction loss so message_encoder learns meaningful payloads
-                    encoded_msg = self.message_encoder(latent.detach())
+                    if cfg.cache_mode == "raw_reencode":
+                        raw_sender_b = self._extract_raw_sender_features(obs, risk_score.detach())
+                        encoded_msg = self.message_encoder.encode_raw(raw_sender_b)
+                    else:
+                        encoded_msg = self.message_encoder(latent.detach())
                     pred_aux = self.message_encoder.decode_aux(encoded_msg)
                     # obs indices: [0,1]=vel, [7]=cargo, [8,9]=rel_goal, [13,14]=rel_wp, plus risk_targets
                     aux_target = torch.cat(
@@ -694,9 +851,25 @@ class R2CMAPPOPolicy:
                             delta_obs, mean_aoi, mean_unc, mean_rel, cd_ready,
                             batch["gate_decisions"],
                         )
+                        if cfg.use_risk_aware_trigger_obj:
+                            r_det = risk_score.detach().squeeze(-1)
+                            g_dec = batch["gate_decisions"]
+                            # Decouple trigger credit from negative collision penalties when interaction risk is high
+                            gate_adv = torch.where(
+                                (g_dec > 0.5) & (r_det > 0.25),
+                                torch.maximum(advantages, float(cfg.trigger_risk_adv_bonus) * r_det),
+                                advantages,
+                            )
+                            gate_adv = torch.where(
+                                (g_dec < 0.5) & (r_det > 0.35),
+                                torch.minimum(gate_adv, -float(cfg.trigger_risk_adv_bonus) * r_det),
+                                gate_adv,
+                            )
+                        else:
+                            gate_adv = advantages
                         g_ratio = torch.exp(gate_lp - batch["old_gate_log_probs"])
-                        g_s1 = g_ratio * advantages
-                        g_s2 = torch.clamp(g_ratio, 1.0 - cfg.clip_param, 1.0 + cfg.clip_param) * advantages
+                        g_s1 = g_ratio * gate_adv
+                        g_s2 = torch.clamp(g_ratio, 1.0 - cfg.clip_param, 1.0 + cfg.clip_param) * gate_adv
                         comm_loss = comm_loss - torch.min(g_s1, g_s2).mean() - cfg.comm_entropy_coef * gate_ent.mean()
 
                     if not cfg.broadcast_mode:
@@ -744,10 +917,17 @@ class R2CMAPPOPolicy:
                 self.actor_optimizer.step()
                 self.comm_optimizer.step()
 
-                # Critic update
+                # Critic update (with optional PPO value clipping)
                 critic_inp = states if cfg.centralized_critic else obs
                 values = self.critic(critic_inp).squeeze(-1)
-                value_loss = 0.5 * ((values - returns) ** 2).mean()
+                if cfg.use_value_clip and "old_values" in batch:
+                    old_vals = batch["old_values"]
+                    v_clipped = old_vals + torch.clamp(values - old_vals, -cfg.clip_param, cfg.clip_param)
+                    v_loss_unclipped = (values - returns) ** 2
+                    v_loss_clipped = (v_clipped - returns) ** 2
+                    value_loss = 0.5 * torch.max(v_loss_unclipped, v_loss_clipped).mean()
+                else:
+                    value_loss = 0.5 * ((values - returns) ** 2).mean()
                 self.critic_optimizer.zero_grad()
                 (cfg.value_loss_coef * value_loss).backward()
                 nn.utils.clip_grad_norm_(self.critic.parameters(), cfg.max_grad_norm)
@@ -758,6 +938,19 @@ class R2CMAPPOPolicy:
                 comm_losses.append(float(comm_loss.item()))
                 risk_losses.append(float(risk_loss.item()))
                 entropies.append(float(entropy.mean().item()))
+
+        # Update EMA target encoders once per PPO update when enabled
+        if (
+            cfg.cache_mode == "ema_target"
+            and self.target_temporal_encoder is not None
+            and self.target_message_encoder is not None
+        ):
+            tau = float(np.clip(cfg.ema_encoder_tau, 0.0, 1.0))
+            with torch.no_grad():
+                for tp, op in zip(self.target_temporal_encoder.parameters(), self.temporal_encoder.parameters()):
+                    tp.data.mul_(1.0 - tau).add_(op.data, alpha=tau)
+                for tp, op in zip(self.target_message_encoder.parameters(), self.message_encoder.parameters()):
+                    tp.data.mul_(1.0 - tau).add_(op.data, alpha=tau)
 
         # Compute explained variance over valid buffer entries
         m_valid = buffer.active_masks[: buffer.step].reshape(-1) > 0.5
@@ -790,9 +983,19 @@ class R2CMAPPOPolicy:
             "torch_cpu": torch.get_rng_state(),
             "torch_cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
         }
+        is_v3 = (
+            self.config.use_unnorm_freshness_gate
+            or self.config.use_kinematic_fusion
+            or self.config.expose_risk_to_actor
+            or self.config.cache_mode != "latent"
+            or self.config.router_min_k_when_triggered > 0
+            or self.config.use_residual_mlp
+            or self.config.use_value_clip
+            or self.config.lr_schedule != "constant"
+        )
         torch.save(
             {
-                "schema_version": "r2c_mappo_v2",
+                "schema_version": "r2c_mappo_v3" if is_v3 else "r2c_mappo_v2",
                 "config": asdict(self.config),
                 "obs_rms": self.obs_rms.state_dict(),
                 "temporal_encoder": self.temporal_encoder.state_dict(),
@@ -801,6 +1004,8 @@ class R2CMAPPOPolicy:
                 "router": self.router.state_dict(),
                 "message_encoder": self.message_encoder.state_dict(),
                 "context_projector": self.context_projector.state_dict(),
+                "target_temporal_encoder": self.target_temporal_encoder.state_dict() if self.target_temporal_encoder is not None else None,
+                "target_message_encoder": self.target_message_encoder.state_dict() if self.target_message_encoder is not None else None,
                 "actor": self.actor.state_dict(),
                 "critic": self.critic.state_dict(),
                 "actor_optimizer": self.actor_optimizer.state_dict(),
@@ -832,6 +1037,10 @@ class R2CMAPPOPolicy:
         policy.router.load_state_dict(ckpt["router"])
         policy.message_encoder.load_state_dict(ckpt["message_encoder"], strict=False)
         policy.context_projector.load_state_dict(ckpt["context_projector"])
+        if policy.target_temporal_encoder is not None and ckpt.get("target_temporal_encoder"):
+            policy.target_temporal_encoder.load_state_dict(ckpt["target_temporal_encoder"])
+        if policy.target_message_encoder is not None and ckpt.get("target_message_encoder"):
+            policy.target_message_encoder.load_state_dict(ckpt["target_message_encoder"], strict=False)
         policy.actor.load_state_dict(ckpt["actor"])
         policy.critic.load_state_dict(ckpt["critic"])
         if load_optimizers:

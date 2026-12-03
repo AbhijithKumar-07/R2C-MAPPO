@@ -60,6 +60,8 @@ class AoIMessageCache:
         use_stale_prediction: bool = True,
         sigma_0: float = 0.01,
         process_noise_q: float = 0.008,
+        cache_decay_alpha: float = 0.25,
+        unnorm_freshness_gate: bool = False,
     ):
         self.message_dim = message_dim
         self.cache_max_age_steps = max(int(cache_max_age_steps), 0)
@@ -69,10 +71,18 @@ class AoIMessageCache:
         self.use_stale_prediction = use_stale_prediction
         self.sigma_0 = float(sigma_0)
         self.process_noise_q = float(process_noise_q)
+        self.cache_decay_alpha = float(cache_decay_alpha)
+        self.unnorm_freshness_gate = bool(unnorm_freshness_gate)
 
         # cache[receiver_id][sender_id] -> CachedNeighborEntry
         self.cache: Dict[str, Dict[str, CachedNeighborEntry]] = {}
         self.fresh_this_step: Dict[str, set[str]] = {}
+
+    def invalidate_all(self) -> None:
+        """Clears cached entries (e.g. after latent encoder parameter updates)."""
+        for aid in list(self.cache.keys()):
+            self.cache[aid].clear()
+            self.fresh_this_step[aid] = set()
 
     def reset(self, agent_ids: List[str]) -> None:
         self.cache = {aid: {} for aid in agent_ids}
@@ -219,6 +229,7 @@ class AoIMessageCache:
         estimates: Dict[str, StaleStateEstimate] = {}
         valid_payloads: List[np.ndarray] = []
         weights: List[float] = []
+        peer_weights: Dict[str, float] = {}
         aois: List[float] = []
         uncertainties: List[float] = []
 
@@ -230,11 +241,13 @@ class AoIMessageCache:
             if est.has_data:
                 if self.use_aoi:
                     # Freshness-attenuated weight (soft decay with AoI + uncertainty)
-                    w = float(np.exp(-0.25 * est.aoi_steps) * (1.0 - 0.5 * est.uncertainty))
+                    w = float(np.exp(-self.cache_decay_alpha * est.aoi_steps) * (1.0 - 0.5 * est.uncertainty))
                 else:
                     w = 1.0
+                w_clamped = max(w, 1e-3)
                 valid_payloads.append(est.payload)
-                weights.append(max(w, 1e-3))
+                weights.append(w_clamped)
+                peer_weights[pid] = w_clamped
                 aois.append(est.aoi_steps)
                 uncertainties.append(est.uncertainty)
 
@@ -245,7 +258,8 @@ class AoIMessageCache:
         if valid_payloads:
             w_arr = np.asarray(weights, dtype=np.float32)
             w_norm = w_arr / (np.sum(w_arr) + 1e-8)
-            agg_msg = np.sum(np.stack(valid_payloads, axis=0) * w_norm[:, None], axis=0).astype(np.float32)
+            fresh_gate = float(np.clip(np.sum(w_arr * w_norm), 0.0, 1.0)) if self.unnorm_freshness_gate else 1.0
+            agg_msg = (np.sum(np.stack(valid_payloads, axis=0) * w_norm[:, None], axis=0) * fresh_gate).astype(np.float32)
             mean_aoi_steps = float(np.mean(aois))
             mean_uncertainty = float(np.mean(uncertainties))
             has_any = 1.0
@@ -253,6 +267,7 @@ class AoIMessageCache:
             agg_msg = np.zeros(self.message_dim, dtype=np.float32)
             mean_aoi_steps = float(self.cache_max_age_steps)
             mean_uncertainty = 1.0
+            fresh_gate = 0.0
             has_any = 0.0
 
         return {
@@ -261,5 +276,7 @@ class AoIMessageCache:
             "mean_aoi_norm": float(np.clip(mean_aoi_steps / max(self.cache_max_age_steps, 1), 0.0, 1.0)),
             "mean_uncertainty": mean_uncertainty,
             "has_valid_cache": has_any,
+            "fresh_gate": fresh_gate,
+            "peer_weights": peer_weights,
             "estimates": estimates,
         }

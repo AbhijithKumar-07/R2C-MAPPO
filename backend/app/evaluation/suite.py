@@ -97,6 +97,8 @@ def evaluate_policy_episodes(
             use_cache=policy.config.use_message_cache if policy is not None else False,
             use_aoi=policy.config.use_aoi_features if policy is not None else False,
             use_stale_prediction=policy.config.use_stale_prediction if policy is not None else False,
+            cache_decay_alpha=policy.config.cache_decay_alpha if policy is not None else 0.25,
+            unnorm_freshness_gate=policy.config.use_unnorm_freshness_gate if policy is not None else False,
         )
         cache.reset(env.active_agent_ids)
 

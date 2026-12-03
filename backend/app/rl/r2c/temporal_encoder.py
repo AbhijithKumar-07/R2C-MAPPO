@@ -14,18 +14,20 @@ from backend.app.rl.common.networks import init_weights
 
 
 class TemporalContextEncoder(nn.Module):
-    """Compact recurrent (GRU) or feedforward (ablation) local observation encoder."""
+    """Compact recurrent (GRU), feedforward, or residual-MLP local observation encoder."""
 
     def __init__(
         self,
         obs_dim: int,
         hidden_dim: int = 64,
         use_temporal_gru: bool = True,
+        use_residual_mlp: bool = False,
     ):
         super().__init__()
         self.obs_dim = obs_dim
         self.hidden_dim = hidden_dim
         self.use_temporal_gru = use_temporal_gru
+        self.use_residual_mlp = use_residual_mlp
 
         self.obs_embed = nn.Sequential(
             nn.Linear(obs_dim, hidden_dim),
@@ -59,4 +61,6 @@ class TemporalContextEncoder(nn.Module):
             next_h = self.gru(emb, prev_hidden)
             return next_h, next_h
         latent = self.ffn(emb)
+        if self.use_residual_mlp:
+            latent = torch.tanh(latent + emb)
         return latent, prev_hidden

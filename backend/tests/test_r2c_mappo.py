@@ -178,3 +178,106 @@ def test_gru_hidden_state_persistence_isolation_and_reset():
     mgr.step_once()
     assert np.allclose(mgr.hidden_b, 0.0)
     mgr.stop_session()
+
+
+def test_r2c_v3_modules_monotonic_risk_min_k_and_digital_twin_compatibility(tmp_path: Path):
+    from backend.app.core.simulation_manager import SimulationManager
+    from backend.app.rl.r2c.event_trigger import RiskInfoEventTrigger
+    from backend.app.rl.r2c.recipient_router import ReliabilityAwareAdaptiveRouter
+
+    # 1. Risk-prior trigger monotonicity (higher risk -> strictly higher gate probability)
+    trig = RiskInfoEventTrigger(hidden_dim=16, risk_prior_coef=2.0, risk_prior_ref=0.25)
+    lat = torch.zeros(2, 16)
+    z1 = torch.zeros(2, 1)
+    low_high_risk = torch.tensor([[0.05], [0.85]])
+    _, probs, _, _ = trig(lat, low_high_risk, z1, z1, z1, z1, z1 + 1.0, z1 + 1.0, deterministic=True)
+    assert probs[1].item() > probs[0].item()
+
+    # 2. Adaptive router with min_k_when_triggered=1 never outputs K=0 when peers are available
+    router = ReliabilityAwareAdaptiveRouter(hidden_dim=16, max_recipients=3, use_adaptive_topk=True, min_k_when_triggered=1)
+    c_feats = torch.zeros(4, 5, 6)
+    c_masks = torch.tensor(
+        [
+            [0.0, 1.0, 1.0, 1.0, 0.0],
+            [1.0, 0.0, 1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0],
+        ]
+    )
+    k_dec, _, rec_slots, _ = router.sample_routing(torch.zeros(4, 16), c_feats, c_masks, deterministic=False)
+    assert int(k_dec[0].item()) >= 1 and int(rec_slots[0, 0].item()) >= 0
+    assert int(k_dec[1].item()) >= 1 and int(rec_slots[1, 0].item()) >= 0
+    assert int(k_dec[2].item()) == 1
+    assert int(k_dec[3].item()) == 0
+
+    # 3. End-to-end v3 flags smoke train (raw_reencode + kinematic_fusion + residual_mlp + risk_actor + vclip + cosine)
+    cfg_v3 = TrainRunConfig(
+        experiment_name="v3_smoke",
+        algorithm="r2c_mappo",
+        seed=42,
+        total_env_steps=64,
+        num_envs=2,
+        rollout_steps=16,
+        eval_interval_updates=2,
+        eval_episodes=1,
+        checkpoint_interval_updates=2,
+        output_dir=str(tmp_path / "v3"),
+        warehouse=WarehouseConfig(num_agents=3, max_agents=8, max_steps=30, layout_preset="small"),
+        channel=ChannelConfig(channel_mode="gilbert_elliott", delay_ms_choices=(50.0,)),
+        r2c_overrides={
+            "cache_decay_alpha": 0.35,
+            "use_unnorm_freshness_gate": True,
+            "cache_mode": "raw_reencode",
+            "use_kinematic_fusion": True,
+            "cache_max_age_steps": 5,
+            "trigger_risk_prior_coef": 1.5,
+            "use_risk_aware_trigger_obj": True,
+            "router_min_k_when_triggered": 1,
+            "expose_risk_to_actor": True,
+            "use_temporal_gru": False,
+            "use_residual_mlp": True,
+            "use_value_clip": True,
+            "lr_schedule": "cosine",
+        },
+    )
+    tr = HeadlessMARLTrainer(cfg_v3).train()
+    v3_ckpt = Path(tr["best_checkpoint"])
+    reloaded = R2CMAPPOPolicy.load_checkpoint(v3_ckpt, load_optimizers=False)
+    assert reloaded.config.use_kinematic_fusion is True
+    assert reloaded.config.cache_mode == "raw_reencode"
+
+    # 4. Digital Twin loads v3 (and existing v2) checkpoints cleanly without heuristic fallback
+    mgr = SimulationManager()
+    st_v3 = mgr.start_session(
+        algorithm="r2c_mappo",
+        num_agents=3,
+        layout_preset="small",
+        random_seed=1001,
+        policy_mode="trained",
+        checkpoint_path=str(v3_ckpt),
+    )
+    assert st_v3["checkpoint_status"] == "loaded"
+    assert st_v3["action_source"] == "neural_actor"
+    assert st_v3["fallback_active"] is False
+    assert st_v3["loaded_model_metadata"]["schema_version"] == "r2c_mappo_v3"
+    frame_v3 = mgr.step_once()
+    assert frame_v3["action_source"] == "neural_actor" and frame_v3["fallback_active"] is False
+    mgr.stop_session()
+
+    # Verify untouched v2 checkpoint compatibility if present in workspace
+    v2_ckpt = Path("artifacts/research_suite/runs_250k/r2c_mappo/seed_42/checkpoints/best_val.pt")
+    if v2_ckpt.exists():
+        st_v2 = mgr.start_session(
+            algorithm="r2c_mappo",
+            num_agents=4,
+            layout_preset="medium",
+            random_seed=1001,
+            policy_mode="trained",
+            checkpoint_path=str(v2_ckpt),
+        )
+        assert st_v2["checkpoint_status"] == "loaded"
+        assert st_v2["action_source"] == "neural_actor"
+        assert st_v2["fallback_active"] is False
+        assert st_v2["loaded_model_metadata"]["schema_version"] == "r2c_mappo_v2"
+        mgr.step_once()
+        mgr.stop_session()

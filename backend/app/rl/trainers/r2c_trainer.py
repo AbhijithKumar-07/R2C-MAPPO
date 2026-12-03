@@ -125,6 +125,8 @@ class HeadlessMARLTrainer:
                 use_cache=self.policy.config.use_message_cache,
                 use_aoi=self.policy.config.use_aoi_features,
                 use_stale_prediction=self.policy.config.use_stale_prediction,
+                cache_decay_alpha=self.policy.config.cache_decay_alpha,
+                unnorm_freshness_gate=self.policy.config.use_unnorm_freshness_gate,
             )
             for _ in range(self.cfg.num_envs)
         ]
@@ -341,7 +343,11 @@ class HeadlessMARLTrainer:
             # Bootstrap value at horizon end
             next_vals = self.policy.compute_values(obs_b, state_b, mask_b)
             self.buffer.compute_gae(next_vals, np.zeros((E, N), dtype=np.float32))
+            self.policy.update_lr_schedule(total_env_steps / max(float(self.cfg.total_env_steps), 1.0))
             losses = self.policy.train_step(self.buffer)
+            if self.policy.config.invalidate_cache_on_update:
+                for c in self.caches:
+                    c.invalidate_all()
             self.policy.total_steps = total_env_steps
             self.policy.total_episodes += len(recent_ep_returns)
 
