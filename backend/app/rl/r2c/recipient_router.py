@@ -57,6 +57,8 @@ class ReliabilityAwareAdaptiveRouter(nn.Module):
             nn.Linear(32, self.max_recipients + 1),
         )
         self.apply(init_weights)
+        init_weights(self.pair_scorer[-1], gain=0.01)
+        init_weights(self.count_head[-1], gain=0.01)
 
     def _prepare_cand_feats(self, cand_feats: torch.Tensor) -> torch.Tensor:
         if self.use_link_reliability:

@@ -24,7 +24,7 @@ class RiskInfoEventTrigger(nn.Module):
         self,
         hidden_dim: int = 64,
         trigger_extra_dim: int = 7,
-        init_bias: float = -0.2,
+        init_bias: float = 0.35,
         min_cooldown_steps: int = 0,
         use_event_trigger: bool = True,
     ):
@@ -43,6 +43,7 @@ class RiskInfoEventTrigger(nn.Module):
         self.apply(init_weights)
         last = self.net[-1]
         if isinstance(last, nn.Linear):
+            init_weights(last, gain=0.01)
             nn.init.constant_(last.bias.data, init_bias)
 
     def build_input(

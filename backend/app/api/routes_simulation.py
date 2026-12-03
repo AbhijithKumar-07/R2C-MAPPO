@@ -127,5 +127,6 @@ def load_simulation_checkpoint(req: LoadCheckpointRequest) -> Dict[str, Any]:
         algorithm=req.algorithm,
     )
     if not res.get("loaded", False):
-        raise HTTPException(status_code=404, detail=res.get("error", "Checkpoint not found"))
+        status_code = 404 if res.get("checkpoint_status") == "not_found" else 422
+        raise HTTPException(status_code=status_code, detail=res.get("error", "Checkpoint load failed"))
     return res

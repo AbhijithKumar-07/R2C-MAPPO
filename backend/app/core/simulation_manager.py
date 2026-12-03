@@ -42,6 +42,11 @@ class SimulationManager:
         self.policy_mode: str = "heuristic"  # "heuristic" | "trained"
         self.checkpoint_id: Optional[int] = None
         self.checkpoint_path: Optional[str] = None
+        self.checkpoint_status: str = "not_requested"  # "not_requested" | "loaded" | "not_found" | "incompatible" | "load_error"
+        self.action_source: str = "heuristic_astar_planner"  # "neural_actor" | "heuristic_astar_planner" | "heuristic_fallback"
+        self.inference_error: Optional[str] = None
+        self.fallback_active: bool = False
+        self.loaded_model_metadata: Optional[Dict[str, Any]] = None
 
         self.is_running: bool = False
         self.is_paused: bool = False
@@ -64,8 +69,7 @@ class SimulationManager:
             p = Path(checkpoint_path)
             if not p.is_absolute():
                 p = ROOT_DIR / p
-            if p.exists():
-                return p
+            return p if p.exists() else None
         if checkpoint_id is not None:
             db = SessionLocal()
             try:
@@ -76,6 +80,7 @@ class SimulationManager:
                         return p
             finally:
                 db.close()
+            return None
 
         # Auto-discover best_val.pt for requested algorithm in artifacts/ if policy_mode == "trained"
         candidates = [
@@ -97,15 +102,82 @@ class SimulationManager:
         alg = algorithm or self.algorithm_name
         resolved = self._resolve_checkpoint_path(checkpoint_id, checkpoint_path, alg)
         if resolved is None or not resolved.exists():
-            return {"loaded": False, "error": "Checkpoint file not found", "policy_mode": self.policy_mode}
+            err_msg = f"Checkpoint file not found for algorithm '{alg}'" + (
+                f" at '{checkpoint_path}'" if checkpoint_path else ""
+            )
+            self.policy = None
+            self.policy_mode = "heuristic"
+            self.checkpoint_path = checkpoint_path
+            self.checkpoint_status = "not_found"
+            self.action_source = "heuristic_fallback"
+            self.inference_error = err_msg
+            self.fallback_active = True
+            self.loaded_model_metadata = None
+            return {
+                "loaded": False,
+                "error": err_msg,
+                "checkpoint_status": self.checkpoint_status,
+                "policy_mode": self.policy_mode,
+                "action_source": self.action_source,
+                "fallback_active": self.fallback_active,
+            }
 
-        loaded = R2CMAPPOPolicy.load_checkpoint(resolved, load_optimizers=False)
-        loaded.set_eval_mode()
+        try:
+            loaded = R2CMAPPOPolicy.load_checkpoint(resolved, load_optimizers=False)
+            loaded.set_eval_mode()
+            if self.env is not None:
+                if loaded.config.obs_dim != self.env.observation_dim:
+                    raise ValueError(
+                        f"Observation dim mismatch: checkpoint expects {loaded.config.obs_dim}, "
+                        f"simulator provides {self.env.observation_dim}"
+                    )
+                if loaded.config.action_dim != 2:
+                    raise ValueError(f"Unsupported action_dim {loaded.config.action_dim}; expected 2")
+                if loaded.config.max_agents < self.env.config.num_agents:
+                    raise ValueError(
+                        f"Checkpoint max_agents={loaded.config.max_agents} < active num_agents={self.env.config.num_agents}"
+                    )
+        except Exception as exc:
+            err_msg = f"Failed to load checkpoint '{resolved}': {exc}"
+            self.policy = None
+            self.policy_mode = "heuristic"
+            self.checkpoint_path = str(resolved)
+            self.checkpoint_status = "incompatible" if isinstance(exc, ValueError) else "load_error"
+            self.action_source = "heuristic_fallback"
+            self.inference_error = err_msg
+            self.fallback_active = True
+            self.loaded_model_metadata = None
+            return {
+                "loaded": False,
+                "error": err_msg,
+                "checkpoint_status": self.checkpoint_status,
+                "policy_mode": self.policy_mode,
+                "action_source": self.action_source,
+                "fallback_active": self.fallback_active,
+            }
+
         self.policy = loaded
         self.policy_mode = "trained"
         self.algorithm_name = loaded.name
         self.checkpoint_id = checkpoint_id
         self.checkpoint_path = str(resolved)
+        self.checkpoint_status = "loaded"
+        self.action_source = "neural_actor"
+        self.inference_error = None
+        self.fallback_active = False
+        self.loaded_model_metadata = {
+            "algorithm": loaded.name,
+            "obs_dim": loaded.config.obs_dim,
+            "state_dim": loaded.config.state_dim,
+            "action_dim": loaded.config.action_dim,
+            "max_agents": loaded.config.max_agents,
+            "hidden_dim": loaded.config.hidden_dim,
+            "total_steps": loaded.total_steps,
+            "total_episodes": loaded.total_episodes,
+            "use_temporal_gru": loaded.config.use_temporal_gru,
+            "use_event_trigger": loaded.config.use_event_trigger,
+            "use_adaptive_topk": loaded.config.use_adaptive_topk,
+        }
         if self.env is not None:
             self._init_policy_buffers()
         return {
@@ -114,6 +186,11 @@ class SimulationManager:
             "algorithm": self.algorithm_name,
             "checkpoint_id": self.checkpoint_id,
             "checkpoint_path": self.checkpoint_path,
+            "checkpoint_status": self.checkpoint_status,
+            "action_source": self.action_source,
+            "inference_error": self.inference_error,
+            "fallback_active": self.fallback_active,
+            "loaded_model_metadata": self.loaded_model_metadata,
         }
 
     def _init_policy_buffers(self) -> None:
@@ -127,6 +204,7 @@ class SimulationManager:
             if rob.last_obs is not None:
                 self.prev_obs_b[0, rob.slot_idx] = rob.last_obs
         self.last_send_step = np.full((1, N_max), -100, dtype=np.int64)
+        self.latest_agent_comm_meta.clear()
 
     def start_session(
         self,
@@ -177,11 +255,19 @@ class SimulationManager:
         self.policy_mode = "heuristic"
         self.checkpoint_id = None
         self.checkpoint_path = None
+        self.checkpoint_status = "not_requested"
+        self.action_source = "heuristic_astar_planner"
+        self.inference_error = None
+        self.fallback_active = False
+        self.loaded_model_metadata = None
 
         if policy_mode == "trained" or checkpoint_id is not None or checkpoint_path is not None:
             load_res = self.load_checkpoint(checkpoint_id, checkpoint_path, algorithm)
             if not load_res.get("loaded", False):
                 self.policy_mode = "heuristic"
+                self.fallback_active = True
+                self.action_source = "heuristic_fallback"
+                print(f"[SimulationManager] WARNING: {load_res.get('error')} — operating in explicit heuristic fallback mode.")
 
         msg_dim = self.policy.config.message_dim if self.policy is not None else 12
         max_age = self.policy.config.cache_max_age_steps if self.policy is not None else 10
@@ -235,44 +321,67 @@ class SimulationManager:
                 obs_b[0, rob.slot_idx] = rob.last_obs
 
         if self.policy is not None and self.policy_mode == "trained":
-            state_b = self.env.get_global_state()[None, :]
-            mask_b = self.env.get_agent_mask()[None, :]
-            if self.hidden_b is None or self.prev_obs_b is None or self.last_send_step is None:
-                self._init_policy_buffers()
-            step_out = self.policy.step_communication_and_act(
-                env_list=[self.env],
-                channels=[self.channel],
-                caches=[self.cache],
-                obs_batch=obs_b,
-                state_batch=state_b,
-                active_masks=mask_b,
-                hidden_states=self.hidden_b,  # type: ignore[arg-type]
-                prev_obs_batch=self.prev_obs_b,  # type: ignore[arg-type]
-                last_send_step=self.last_send_step,  # type: ignore[arg-type]
-                current_steps=[self.env.current_step],
-                deterministic=True,
-                update_norm=False,
-            )
-            self.hidden_b = step_out["next_hidden"]
-            self.prev_obs_b = obs_b.copy()
-            actions = {
-                aid: step_out["actions"][0, self.env.robots[aid].slot_idx]
-                for aid in self.env.active_agent_ids
-            }
-            comm_dec = step_out["comm_decisions_list"][0]
-            for idx, aid in enumerate(self.env.active_agent_ids):
-                slot = self.env.robots[aid].slot_idx
-                raw_ctx = step_out["raw_comm_contexts"][0, slot]
-                m_dim = self.policy.config.message_dim
-                self.latest_agent_comm_meta[aid] = {
-                    "gate_prob": float(comm_dec[aid].get("gate_prob", 0.0)),
-                    "k": int(comm_dec[aid].get("k", 0)),
-                    "risk": float(comm_dec[aid].get("risk", 0.0)),
-                    "mean_aoi_ms": float(raw_ctx[m_dim] * self.policy.config.cache_max_age_steps * 50.0),
-                    "mean_uncertainty": float(raw_ctx[m_dim + 1]),
-                    "mean_link_rel": float(raw_ctx[m_dim + 3]),
+            try:
+                state_b = self.env.get_global_state()[None, :]
+                mask_b = self.env.get_agent_mask()[None, :]
+                if self.hidden_b is None or self.prev_obs_b is None or self.last_send_step is None:
+                    self._init_policy_buffers()
+                step_out = self.policy.step_communication_and_act(
+                    env_list=[self.env],
+                    channels=[self.channel],
+                    caches=[self.cache],
+                    obs_batch=obs_b,
+                    state_batch=state_b,
+                    active_masks=mask_b,
+                    hidden_states=self.hidden_b,  # type: ignore[arg-type]
+                    prev_obs_batch=self.prev_obs_b,  # type: ignore[arg-type]
+                    last_send_step=self.last_send_step,  # type: ignore[arg-type]
+                    current_steps=[self.env.current_step],
+                    deterministic=True,
+                    update_norm=False,
+                )
+                act_arr = step_out["actions"]
+                if not np.all(np.isfinite(act_arr)):
+                    raise RuntimeError("Neural actor produced non-finite actions")
+                self.hidden_b = step_out["next_hidden"]
+                self.prev_obs_b = obs_b.copy()
+                actions = {
+                    aid: act_arr[0, self.env.robots[aid].slot_idx]
+                    for aid in self.env.active_agent_ids
                 }
+                comm_dec = step_out["comm_decisions_list"][0]
+                self.action_source = "neural_actor"
+                self.fallback_active = False
+                self.inference_error = None
+                for idx, aid in enumerate(self.env.active_agent_ids):
+                    slot = self.env.robots[aid].slot_idx
+                    raw_ctx = step_out["raw_comm_contexts"][0, slot]
+                    m_dim = self.policy.config.message_dim
+                    self.latest_agent_comm_meta[aid] = {
+                        "gate_prob": float(comm_dec[aid].get("gate_prob", 0.0)),
+                        "k": int(comm_dec[aid].get("k", 0)),
+                        "risk": float(comm_dec[aid].get("risk", 0.0)),
+                        "mean_aoi_ms": float(raw_ctx[m_dim] * self.policy.config.cache_max_age_steps * 50.0),
+                        "mean_uncertainty": float(raw_ctx[m_dim + 1]),
+                        "mean_link_rel": float(raw_ctx[m_dim + 3]),
+                        "action_source": "neural_actor",
+                    }
+            except Exception as exc:
+                self.inference_error = f"Neural inference failed at step {self.env.current_step}: {exc}"
+                self.policy_mode = "heuristic"
+                self.fallback_active = True
+                self.action_source = "heuristic_fallback"
+                print(f"[SimulationManager] ERROR: {self.inference_error}")
+                actions, comm_dec = self.heuristic.select_actions(self.env)
+                pos_map = {aid: self.env.robots[aid].pos for aid in self.env.active_agent_ids}
+                deliv, _ = self.channel.step(
+                    self.env.current_step, [], pos_map, self.env.layout.racks if self.env.layout else None
+                )
+                for aid in self.env.active_agent_ids:
+                    self.cache.update(aid, deliv.get(aid, []), self.env.current_step)
         else:
+            if not self.fallback_active:
+                self.action_source = "heuristic_astar_planner"
             actions, comm_dec = self.heuristic.select_actions(self.env)
             # Route optional heuristic comms through channel if enabled
             pos_map = {aid: self.env.robots[aid].pos for aid in self.env.active_agent_ids}
@@ -357,6 +466,11 @@ class SimulationManager:
         snap["policy_mode"] = self.policy_mode
         snap["algorithm"] = self.algorithm_name
         snap["checkpoint_path"] = self.checkpoint_path
+        snap["checkpoint_status"] = self.checkpoint_status
+        snap["action_source"] = self.action_source
+        snap["inference_error"] = self.inference_error
+        snap["fallback_active"] = self.fallback_active
+        snap["loaded_model_metadata"] = self.loaded_model_metadata
         snap["channel_stats"] = ch_m
         snap["channel_events"] = list(self.channel.recent_events)
         return snap
@@ -376,16 +490,24 @@ class SimulationManager:
             print(f"[SimulationManager] Loop error: {e}")
 
     def get_state(self) -> Dict[str, Any]:
+        base_policy_status = {
+            "algorithm": self.algorithm_name,
+            "policy_mode": self.policy_mode,
+            "checkpoint_id": self.checkpoint_id,
+            "checkpoint_path": self.checkpoint_path,
+            "checkpoint_status": self.checkpoint_status,
+            "action_source": self.action_source,
+            "inference_error": self.inference_error,
+            "fallback_active": self.fallback_active,
+            "loaded_model_metadata": self.loaded_model_metadata,
+        }
         if self.env is None:
             return {
                 "is_running": False,
                 "is_paused": False,
                 "current_step": 0,
                 "max_steps": 5000,
-                "algorithm": self.algorithm_name,
-                "policy_mode": self.policy_mode,
-                "checkpoint_id": self.checkpoint_id,
-                "checkpoint_path": self.checkpoint_path,
+                **base_policy_status,
                 "layout_seed": 1001,
                 "layout_preset": "medium",
                 "num_agents": 0,
@@ -401,10 +523,7 @@ class SimulationManager:
             "is_paused": self.is_paused,
             "current_step": self.env.current_step,
             "max_steps": self.env.config.max_steps,
-            "algorithm": self.algorithm_name,
-            "policy_mode": self.policy_mode,
-            "checkpoint_id": self.checkpoint_id,
-            "checkpoint_path": self.checkpoint_path,
+            **base_policy_status,
             "layout_seed": self.env.layout.seed if self.env.layout else 1001,
             "layout_preset": self.env.layout.preset if self.env.layout else "medium",
             "num_agents": len(self.env.active_agent_ids),

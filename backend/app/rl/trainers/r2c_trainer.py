@@ -70,6 +70,14 @@ def build_policy_for_run(cfg: TrainRunConfig, obs_dim: int, state_dim: int, devi
     return R2CMAPPOPolicy(r2c_cfg, device=device)
 
 
+def resolve_device(device: Optional[torch.device | str] = None) -> torch.device:
+    if isinstance(device, torch.device):
+        return device
+    if isinstance(device, str) and device.lower() != "auto":
+        return torch.device(device)
+    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
 class HeadlessMARLTrainer:
     """
     Reproducible headless CTDE trainer supporting R2C-MAPPO, ablations, and baselines.
@@ -78,11 +86,11 @@ class HeadlessMARLTrainer:
     def __init__(
         self,
         run_config: TrainRunConfig,
-        device: Optional[torch.device] = None,
+        device: Optional[torch.device | str] = None,
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
         self.cfg = run_config
-        self.device = device or torch.device("cpu")
+        self.device = resolve_device(device)
         self.progress_callback = progress_callback
 
         np.random.seed(self.cfg.seed)
@@ -176,6 +184,8 @@ class HeadlessMARLTrainer:
             "r2c_config": asdict(self.policy.config),
             "actor_params": sum(p.numel() for p in self.policy.actor.parameters()),
             "torch_version": torch.__version__,
+            "device": str(self.device),
+            "cuda_available": torch.cuda.is_available(),
         }
         (self.out_dir / "run_config.json").write_text(json.dumps(meta, indent=2, default=str))
 
@@ -188,25 +198,48 @@ class HeadlessMARLTrainer:
         last_send_step = np.full((E, N), -100, dtype=np.int64)
 
         steps_per_update = E * self.cfg.rollout_steps
-        num_updates = max(1, int(np.ceil(self.cfg.total_env_steps / steps_per_update)))
+        total_env_steps = self.policy.total_steps
+        remaining_steps = max(0, self.cfg.total_env_steps - total_env_steps) if self.cfg.resume_from else self.cfg.total_env_steps
+        num_updates = max(1, int(np.ceil(remaining_steps / steps_per_update))) if remaining_steps > 0 else 0
 
         history: List[Dict[str, Any]] = []
+        hist_file = self.out_dir / "train_history.json"
+        if self.cfg.resume_from and hist_file.exists():
+            try:
+                history = json.loads(hist_file.read_text())
+            except Exception:
+                history = []
+        start_upd = (history[-1]["update"] + 1) if history else 1
+
         recent_ep_returns: List[float] = []
         recent_ep_orders: List[int] = []
         recent_ep_colls: List[int] = []
-        best_val_return = -float("inf")
+        recent_ep_att_msgs: List[int] = []
+        recent_ep_pdr: List[float] = []
+        recent_ep_aoi_ms: List[float] = []
+        recent_ep_comm_cost: List[float] = []
+        best_val_return = max(
+            (float(r["val_return"]) for r in history if "val_return" in r),
+            default=-float("inf"),
+        )
         best_ckpt_path = self.ckpt_dir / "best_val.pt"
         latest_ckpt_path = self.ckpt_dir / "latest.pt"
 
         ep_accum_reward = np.zeros(E, dtype=np.float32)
-        total_env_steps = self.policy.total_steps
 
-        for upd in range(1, num_updates + 1):
+        for offset in range(num_updates):
+            upd = start_upd + offset
             self.buffer.reset()
             self.policy.set_eval_mode()
+            rollout_gate_probs: List[float] = []
+            rollout_k_vals: List[float] = []
+            rollout_triggers = 0
+            rollout_active_robot_steps = 0
 
             for _ in range(self.cfg.rollout_steps):
                 curr_steps = [env.current_step for env in self.vec_env.envs]
+                # Preserve exact input GRU hidden state used to produce this step's actions/log_probs
+                step_input_hidden = hidden_b.copy()
                 step_out = self.policy.step_communication_and_act(
                     env_list=self.vec_env.envs,
                     channels=self.channels,
@@ -214,13 +247,20 @@ class HeadlessMARLTrainer:
                     obs_batch=obs_b,
                     state_batch=state_b,
                     active_masks=mask_b,
-                    hidden_states=hidden_b,
+                    hidden_states=step_input_hidden,
                     prev_obs_batch=prev_obs_b,
                     last_send_step=last_send_step,
                     current_steps=curr_steps,
                     deterministic=False,
                     update_norm=True,
                 )
+
+                active_bool = mask_b > 0.5
+                if np.any(active_bool):
+                    rollout_gate_probs.append(float(np.mean(step_out["gate_probs"][active_bool])))
+                    rollout_k_vals.append(float(np.mean(step_out["k_decisions"][active_bool])))
+                    rollout_triggers += int(np.sum(step_out["gate_decisions"][active_bool] > 0.5))
+                    rollout_active_robot_steps += int(np.sum(active_bool))
 
                 next_obs_b, next_state_b, rew_b, done_b, next_mask_b, infos_list = self.vec_env.step(
                     actions_batch=step_out["actions"],
@@ -229,23 +269,12 @@ class HeadlessMARLTrainer:
                     reset_seed_base=self.cfg.seed * 100 + upd * 17,
                 )
 
+                next_prev_obs_b = obs_b.copy()
                 # Extract realized collision/near-miss targets for auxiliary risk supervision
                 risk_targets = np.zeros((E, N, 1), dtype=np.float32)
                 for e_idx, env in enumerate(self.vec_env.envs):
                     inf = infos_list[e_idx]
                     ep_accum_reward[e_idx] += float(np.sum(rew_b[e_idx])) / max(float(np.sum(mask_b[e_idx])), 1.0)
-                    if "_episode_metrics" in inf:
-                        ep_m = inf["_episode_metrics"]
-                        recent_ep_returns.append(float(ep_accum_reward[e_idx]))
-                        recent_ep_orders.append(int(ep_m["completed_orders"]))
-                        recent_ep_colls.append(int(ep_m["total_collisions"]))
-                        ep_accum_reward[e_idx] = 0.0
-                        # Reset comm channel, cache & hidden state for that env
-                        self._reset_env_comm(e_idx, self.cfg.seed + env.episode_idx * 37 + e_idx)
-                        hidden_b[e_idx] = 0.0
-                        last_send_step[e_idx] = -100
-                    else:
-                        hidden_b[e_idx] = step_out["next_hidden"][e_idx]
 
                     for aid in env.active_agent_ids:
                         slot = env.robots[aid].slot_idx
@@ -258,6 +287,26 @@ class HeadlessMARLTrainer:
                                 or rob_inf.get("near_misses", 0) > 0
                             )
                             risk_targets[e_idx, slot, 0] = 1.0 if has_haz else 0.0
+
+                    if "_episode_metrics" in inf:
+                        ep_m = inf["_episode_metrics"]
+                        ch_m = self.channels[e_idx].metrics
+                        recent_ep_returns.append(float(ep_accum_reward[e_idx]))
+                        recent_ep_orders.append(int(ep_m["completed_orders"]))
+                        recent_ep_colls.append(int(ep_m["total_collisions"]))
+                        recent_ep_att_msgs.append(int(ch_m.attempted_messages))
+                        if ch_m.packet_delivery_ratio is not None:
+                            recent_ep_pdr.append(float(ch_m.packet_delivery_ratio))
+                        recent_ep_aoi_ms.append(float(ch_m.mean_aoi_ms))
+                        recent_ep_comm_cost.append(float(ep_m["reward_breakdown"].get("comm_cost", 0.0)))
+                        ep_accum_reward[e_idx] = 0.0
+                        # Reset comm channel, cache, hidden state & prev_obs for the new episode
+                        self._reset_env_comm(e_idx, self.cfg.seed + env.episode_idx * 37 + e_idx)
+                        hidden_b[e_idx] = 0.0
+                        last_send_step[e_idx] = -100
+                        next_prev_obs_b[e_idx] = next_obs_b[e_idx].copy()
+                    else:
+                        hidden_b[e_idx] = step_out["next_hidden"][e_idx]
 
                 self.buffer.insert(
                     obs=step_out["norm_obs"],
@@ -278,11 +327,11 @@ class HeadlessMARLTrainer:
                     candidate_masks=step_out["candidate_masks"],
                     comm_contexts=step_out["raw_comm_contexts"],
                     delta_obs=step_out["delta_obs"],
-                    hidden_states=hidden_b,
+                    hidden_states=step_input_hidden,
                     risk_targets=risk_targets,
                 )
 
-                prev_obs_b = obs_b.copy()
+                prev_obs_b = next_prev_obs_b
                 obs_b = next_obs_b
                 state_b = next_state_b
                 mask_b = next_mask_b
@@ -295,12 +344,23 @@ class HeadlessMARLTrainer:
             self.policy.total_steps = total_env_steps
             self.policy.total_episodes += len(recent_ep_returns)
 
-            # Channel & rollout comm stats
-            pdr_vals = [ch.metrics.packet_delivery_ratio for ch in self.channels]
-            att_vals = [ch.metrics.attempted_messages for ch in self.channels]
+            # Channel & rollout comm stats (prefer completed-episode averages when available)
+            if recent_ep_att_msgs:
+                mean_att_msgs = float(np.mean(recent_ep_att_msgs[-20:]))
+                mean_pdr: Optional[float] = float(np.mean(recent_ep_pdr[-20:])) if recent_ep_pdr else None
+                mean_aoi_ms = float(np.mean(recent_ep_aoi_ms[-20:])) if recent_ep_aoi_ms else 0.0
+            else:
+                att_vals = [ch.metrics.attempted_messages for ch in self.channels]
+                pdr_vals = [ch.metrics.packet_delivery_ratio for ch in self.channels if ch.metrics.packet_delivery_ratio is not None]
+                aoi_vals = [ch.metrics.mean_aoi_ms for ch in self.channels]
+                mean_att_msgs = float(np.mean(att_vals))
+                mean_pdr = float(np.mean(pdr_vals)) if pdr_vals else None
+                mean_aoi_ms = float(np.mean(aoi_vals)) if aoi_vals else 0.0
+
             mean_ret = float(np.mean(recent_ep_returns[-20:])) if recent_ep_returns else float(np.mean(self.buffer.rewards[:self.buffer.step]) * self.cfg.rollout_steps)
             mean_orders = float(np.mean(recent_ep_orders[-20:])) if recent_ep_orders else 0.0
             mean_colls = float(np.mean(recent_ep_colls[-20:])) if recent_ep_colls else 0.0
+            mean_comm_cost = float(np.mean(recent_ep_comm_cost[-20:])) if recent_ep_comm_cost else 0.0
 
             log_row: Dict[str, Any] = {
                 "update": upd,
@@ -314,21 +374,27 @@ class HeadlessMARLTrainer:
                 "comm_loss": round(losses["comm_loss"], 5),
                 "risk_loss": round(losses["risk_loss"], 5),
                 "entropy": round(losses["entropy"], 5),
-                "mean_pdr": round(float(np.mean(pdr_vals)), 4),
-                "mean_attempted_msgs": round(float(np.mean(att_vals)), 2),
+                "mean_pdr": round(mean_pdr, 4) if mean_pdr is not None else None,
+                "mean_attempted_msgs": round(mean_att_msgs, 2),
+                "mean_gate_prob": round(float(np.mean(rollout_gate_probs)) if rollout_gate_probs else 0.0, 4),
+                "mean_k_selected": round(float(np.mean(rollout_k_vals)) if rollout_k_vals else 0.0, 3),
+                "comm_rate": round(float(rollout_triggers / max(rollout_active_robot_steps, 1)), 4),
+                "mean_comm_cost": round(mean_comm_cost, 4),
+                "mean_aoi_ms": round(mean_aoi_ms, 2),
             }
 
-            if upd % self.cfg.eval_interval_updates == 0 or upd == num_updates:
+            if upd % self.cfg.eval_interval_updates == 0 or offset == num_updates - 1:
                 val_res = self.evaluate_validation()
                 log_row["val_return"] = val_res["mean_return"]
                 log_row["val_orders"] = val_res["mean_completed_orders"]
                 log_row["val_collisions"] = val_res["mean_collisions"]
                 log_row["val_attempted_msgs"] = val_res["mean_attempted_messages"]
+                log_row["val_pdr"] = val_res["pdr_stats"]["mean"]
                 if val_res["mean_return"] >= best_val_return:
                     best_val_return = val_res["mean_return"]
                     self.policy.save_checkpoint(best_ckpt_path, metadata={"val": val_res, "update": upd})
 
-            if upd % self.cfg.checkpoint_interval_updates == 0 or upd == num_updates:
+            if upd % self.cfg.checkpoint_interval_updates == 0 or offset == num_updates - 1:
                 self.policy.save_checkpoint(latest_ckpt_path, metadata={"update": upd})
 
             history.append(log_row)

@@ -16,7 +16,7 @@
 | Phase 5 | AoI Message Cache & Stale-State Estimator | **Complete** | Source-timestamp AoI, CV prediction, covariance growth, expiration verified |
 | Phase 6 | Core RL Baselines & Training Pipeline | **Complete** | `ContinuousActor`, `MaskedMultiAgentRolloutBuffer`, `mappo.py` unshared fix, `HeuristicAStarPlanner` |
 | Phase 7 | Communication-Aware Baselines | **Complete** | Unified continuous presets: `ippo`, `mappo`, `dense_mappo`, `ic3net_mappo`, `tarmac_mappo`, `tgn_apc_mappo`, `ma_dyrolt_mappo` |
-| Phase 8 | R2C-MAPPO Five-Component Integration | **Complete** | `test_r2c_mappo.py`: 11/11 passed (gradient flow, round-trip, variable fleet) |
-| Phase 9 | Curriculum Training, Experiments & Ablations | **Complete (Pilot)** | 3-seed benchmark (`research_results.json`) + 9-variant ablation (`ablation_summary.csv`) completed |
-| Phase 10 | Backend API & Frontend Digital Twin Integration | **Complete** | Checkpoint loading API, procedural rack rendering, real DB-backed `/analytics`, `npm run build` OK |
-| Phase 11 | Final Validation & Research Documentation | **Complete** | `RESEARCH_METHOD.md`, `EXPERIMENT_PROTOCOL.md`, `RESEARCH_RESULTS_REPORT.md`, `README.md` |
+| Phase 8 | R2C-MAPPO Five-Component Integration | **Complete** | `test_r2c_mappo.py`: 12 passed (aux `message_encoder` loss, GRU state persistence/reset, round-trip, variable fleet) |
+| Phase 9 | Extended Multi-Seed Training, 250k Extension & Ablations | **Complete** | 24 × `101,376`-step runs (`research_results.json`), `250k` `r2c_mappo` (`evaluation_summary.csv`), 11 × `50k` ablations (`ablation_summary.csv`) |
+| Phase 10 | Backend API & Frontend Digital Twin Integration | **Complete** | Strict checkpoint loading API, explicit fallback status/banners, real DB-backed `/analytics`, live HTTP & Next.js build verified |
+| Phase 11 | Final Validation & Research Documentation | **Complete** | `TRAINED_POLICY_INTEGRATION_REPORT.md`, `EXTENDED_TRAINING_REPORT.md`, `FINAL_EXPERIMENTAL_VALIDATION.md`, `RESEARCH_RESULTS_REPORT.md`, `README.md` |

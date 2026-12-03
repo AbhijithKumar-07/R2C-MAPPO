@@ -112,7 +112,10 @@ export interface ChannelStats {
   dropped_range_messages: number;
   expired_messages: number;
   out_of_order_messages: number;
-  packet_delivery_ratio: number;
+  packet_delivery_ratio: number | null;
+  pdr_defined?: boolean;
+  in_queue_messages?: number;
+  bandwidth_deferred_events?: number;
   mean_latency_ms: number;
   mean_aoi_ms: number;
 }
@@ -145,6 +148,11 @@ export interface SimulationFrame {
   policy_mode?: string;
   algorithm?: string;
   checkpoint_path?: string | null;
+  checkpoint_status?: string;
+  action_source?: string;
+  inference_error?: string | null;
+  fallback_active?: boolean;
+  loaded_model_metadata?: Record<string, any> | null;
   floor_bounds?: FloorBoundsData;
   racks?: RackData[];
   aisles?: AisleData[];
@@ -190,6 +198,11 @@ export interface SimulationState {
   policy_mode?: string;
   checkpoint_id?: number | null;
   checkpoint_path?: string | null;
+  checkpoint_status?: string;
+  action_source?: string;
+  inference_error?: string | null;
+  fallback_active?: boolean;
+  loaded_model_metadata?: Record<string, any> | null;
   layout_seed?: number;
   layout_preset?: string;
   num_agents: number;

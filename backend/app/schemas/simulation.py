@@ -47,6 +47,11 @@ class SimulationStateResponse(BaseModel):
     policy_mode: str = "heuristic"
     checkpoint_id: Optional[int] = None
     checkpoint_path: Optional[str] = None
+    checkpoint_status: str = "not_requested"
+    action_source: str = "heuristic_astar_planner"
+    inference_error: Optional[str] = None
+    fallback_active: bool = False
+    loaded_model_metadata: Optional[Dict[str, Any]] = None
     layout_seed: int = 1001
     layout_preset: str = "medium"
     num_agents: int

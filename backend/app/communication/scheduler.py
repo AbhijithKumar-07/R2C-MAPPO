@@ -50,11 +50,13 @@ class DeliveryQueueScheduler:
         self.queue: Deque[Packet] = deque()
         self.seq_counters: Dict[Tuple[str, str], int] = {}
         self.max_delivered_seq: Dict[Tuple[str, str], int] = {}
+        self.last_bw_deferred_count: int = 0
 
     def reset(self) -> None:
         self.queue.clear()
         self.seq_counters.clear()
         self.max_delivered_seq.clear()
+        self.last_bw_deferred_count = 0
 
     def next_seq(self, sender: str, receiver: str) -> int:
         key = (sender, receiver)
@@ -84,6 +86,7 @@ class DeliveryQueueScheduler:
 
         bytes_used_this_step = 0
         bw_cap = self.bandwidth_bytes_per_step
+        self.last_bw_deferred_count = 0
 
         # Process in arrival-step order to respect causality
         sorted_items = sorted(self.queue, key=lambda p: (p.delivery_step, p.gen_step, p.seq_num))
@@ -98,6 +101,7 @@ class DeliveryQueueScheduler:
             if pkt.delivery_step <= current_step:
                 if bw_cap > 0 and (bytes_used_this_step + pkt.payload_bytes) > bw_cap:
                     # Wait in queue for next step bandwidth window
+                    self.last_bw_deferred_count += 1
                     remaining.append(pkt)
                     continue
 

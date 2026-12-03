@@ -1,37 +1,97 @@
 model,algorithm,preset,num_agents,return_mean,return_std,orders_mean,collisions_mean,attempted_msgs
-MAPPO (No Comm),mappo,small,2,-4.9512,4.3946,0.0,66.75,0.0
-Dense MAPPO,dense_mappo,small,2,-10.5071,1.4596,0.0,70.0,240.0
-R2C-MAPPO (Ours),r2c_mappo,small,2,-12.4178,3.9408,0.0,97.5833,0.75
-MAPPO (No Comm),mappo,small,4,-3.3821,1.5768,0.1667,109.5833,0.0
-Dense MAPPO,dense_mappo,small,4,-17.6354,3.4078,0.0,165.4167,1440.0
-R2C-MAPPO (Ours),r2c_mappo,small,4,-10.872,1.8022,0.0833,174.0833,30.0
-MAPPO (No Comm),mappo,small,6,-7.7329,3.7404,0.25,213.9167,0.0
-Dense MAPPO,dense_mappo,small,6,-18.7669,1.5144,0.0,163.1667,3600.0
-R2C-MAPPO (Ours),r2c_mappo,small,6,-12.2758,3.5692,0.0,255.0833,82.1667
-MAPPO (No Comm),mappo,medium,2,-3.4682,2.4042,0.0,58.5,0.0
-Dense MAPPO,dense_mappo,medium,2,-8.1408,1.684,0.0,52.0833,240.0
-R2C-MAPPO (Ours),r2c_mappo,medium,2,-9.5903,4.3204,0.0,89.1667,0.4167
-MAPPO (No Comm),mappo,medium,4,-7.3204,2.2118,0.0833,158.6667,0.0
-Dense MAPPO,dense_mappo,medium,4,-16.2666,0.2526,0.0,147.0,1440.0
-R2C-MAPPO (Ours),r2c_mappo,medium,4,-10.7326,2.6932,0.0,175.9167,40.0833
-MAPPO (No Comm),mappo,medium,6,-8.0121,3.2571,0.0833,241.0,0.0
-Dense MAPPO,dense_mappo,medium,6,-17.9771,0.7072,0.0,166.9167,3600.0
-R2C-MAPPO (Ours),r2c_mappo,medium,6,-12.0811,0.6714,0.0,291.0833,64.75
-MAPPO (No Comm),mappo,large,2,-10.0431,5.4486,0.0,96.4167,0.0
-Dense MAPPO,dense_mappo,large,2,-9.8848,2.1907,0.0,69.75,240.0
-R2C-MAPPO (Ours),r2c_mappo,large,2,-11.1318,4.7186,0.0,94.1667,1.9167
-MAPPO (No Comm),mappo,large,4,-8.3603,2.9035,0.0,154.0833,0.0
-Dense MAPPO,dense_mappo,large,4,-12.1735,1.33,0.0,107.4167,1440.0
-R2C-MAPPO (Ours),r2c_mappo,large,4,-9.5443,2.3593,0.0,172.3333,26.6667
-MAPPO (No Comm),mappo,large,6,-7.1205,1.691,0.0,215.5833,0.0
-Dense MAPPO,dense_mappo,large,6,-16.9862,1.9751,0.0,157.75,3600.0
-R2C-MAPPO (Ours),r2c_mappo,large,6,-11.2427,2.1147,0.0,283.5833,74.4167
-MAPPO (No Comm),mappo,bottleneck,2,-11.7157,6.2343,0.0,110.6667,0.0
-Dense MAPPO,dense_mappo,bottleneck,2,-14.8207,4.0618,0.0,110.4167,240.0
-R2C-MAPPO (Ours),r2c_mappo,bottleneck,2,-10.2167,3.2114,0.0,98.4167,0.8333
-MAPPO (No Comm),mappo,bottleneck,4,-9.6742,3.4958,0.0,200.5833,0.0
-Dense MAPPO,dense_mappo,bottleneck,4,-18.0753,2.1831,0.0,188.1667,1440.0
-R2C-MAPPO (Ours),r2c_mappo,bottleneck,4,-14.9268,3.2901,0.0,233.8333,12.75
-MAPPO (No Comm),mappo,bottleneck,6,-11.8306,1.7614,0.0,323.4167,0.0
-Dense MAPPO,dense_mappo,bottleneck,6,-20.8567,2.754,0.0833,260.6667,3600.0
-R2C-MAPPO (Ours),r2c_mappo,bottleneck,6,-14.7312,3.0673,0.0,341.25,26.4167
+IPPO,ippo,small,2,57.4752,8.9068,4.0556,42.0556,0.0
+MAPPO (No Comm),mappo,small,2,62.5696,6.9871,4.3334,43.3334,0.0
+Dense MAPPO,dense_mappo,small,2,55.3933,7.283,4.2778,55.0556,240.0
+IC3Net-Style MAPPO,ic3net_mappo,small,2,45.3358,22.2003,3.1111,36.1667,1.1667
+TarMAC-Style MAPPO,tarmac_mappo,small,2,54.3636,3.2025,3.8889,46.7222,240.0
+R2C-MAPPO (Ours),r2c_mappo,small,2,43.3528,5.8092,3.1111,37.3889,6.8334
+IPPO,ippo,small,4,43.9751,6.404,5.7778,102.3333,0.0
+MAPPO (No Comm),mappo,small,4,41.4718,5.0951,5.3889,118.7222,0.0
+Dense MAPPO,dense_mappo,small,4,26.3165,9.0656,4.6667,142.1111,1440.0
+IC3Net-Style MAPPO,ic3net_mappo,small,4,35.0057,11.5826,4.0,81.8889,11.1667
+TarMAC-Style MAPPO,tarmac_mappo,small,4,37.7755,3.4916,5.3889,119.1666,480.0
+R2C-MAPPO (Ours),r2c_mappo,small,4,37.5722,4.4945,4.5,79.5556,27.6667
+IPPO,ippo,small,6,37.5302,4.1662,8.0,187.0,0.0
+MAPPO (No Comm),mappo,small,6,38.3619,1.2305,8.3333,207.0,0.0
+Dense MAPPO,dense_mappo,small,6,16.0234,11.7645,6.1667,233.8889,3600.0
+IC3Net-Style MAPPO,ic3net_mappo,small,6,31.4216,7.377,6.1666,149.3889,48.0556
+TarMAC-Style MAPPO,tarmac_mappo,small,6,36.694,0.5591,8.0,179.7222,720.0
+R2C-MAPPO (Ours),r2c_mappo,small,6,27.8984,3.5452,5.5555,164.9444,55.6111
+IPPO,ippo,small,8,36.2344,3.0704,10.6667,248.2778,0.0
+MAPPO (No Comm),mappo,small,8,31.8045,6.7725,10.1111,316.7778,0.0
+Dense MAPPO,dense_mappo,small,8,6.9169,12.8968,7.5,332.8333,6720.0
+IC3Net-Style MAPPO,ic3net_mappo,small,8,27.4675,10.1596,7.6666,215.7778,64.9444
+TarMAC-Style MAPPO,tarmac_mappo,small,8,32.7165,0.7143,10.8889,298.3889,960.0
+R2C-MAPPO (Ours),r2c_mappo,small,8,29.1234,2.3456,8.2222,213.3889,48.3333
+IPPO,ippo,medium,2,50.3418,6.6482,3.1667,34.8889,0.0
+MAPPO (No Comm),mappo,medium,2,54.9845,1.9755,3.4445,36.7778,0.0
+Dense MAPPO,dense_mappo,medium,2,33.9088,9.4128,2.3333,54.6667,240.0
+IC3Net-Style MAPPO,ic3net_mappo,medium,2,34.7222,17.0255,1.8333,28.3333,2.1667
+TarMAC-Style MAPPO,tarmac_mappo,medium,2,51.9846,7.4086,3.3333,37.5,240.0
+R2C-MAPPO (Ours),r2c_mappo,medium,2,31.0645,2.5652,1.7222,31.2778,2.7778
+IPPO,ippo,medium,4,44.3998,3.797,5.5556,80.0,0.0
+MAPPO (No Comm),mappo,medium,4,39.5941,5.9747,5.2222,104.6667,0.0
+Dense MAPPO,dense_mappo,medium,4,26.1011,9.4494,4.5556,118.7222,1440.0
+IC3Net-Style MAPPO,ic3net_mappo,medium,4,33.4384,11.2895,3.7222,62.8333,16.1667
+TarMAC-Style MAPPO,tarmac_mappo,medium,4,39.5542,5.3461,5.4444,88.3333,480.0
+R2C-MAPPO (Ours),r2c_mappo,medium,4,29.8621,5.2034,3.3333,70.6111,14.1667
+IPPO,ippo,medium,6,28.675,3.8494,5.7222,177.5556,0.0
+MAPPO (No Comm),mappo,medium,6,33.5633,3.25,7.2778,196.5555,0.0
+Dense MAPPO,dense_mappo,medium,6,11.2441,8.6729,5.1111,225.6111,3600.0
+IC3Net-Style MAPPO,ic3net_mappo,medium,6,28.5312,5.7844,5.1111,126.3889,33.8889
+TarMAC-Style MAPPO,tarmac_mappo,medium,6,27.4197,3.8564,6.6667,220.6667,720.0
+R2C-MAPPO (Ours),r2c_mappo,medium,6,24.1883,4.5388,4.5,140.7778,48.0556
+IPPO,ippo,medium,8,27.171,3.2331,7.8889,251.1666,0.0
+MAPPO (No Comm),mappo,medium,8,29.1924,2.5075,8.5,259.4444,0.0
+Dense MAPPO,dense_mappo,medium,8,2.3035,8.2792,5.7778,307.1667,6720.0
+IC3Net-Style MAPPO,ic3net_mappo,medium,8,25.4995,5.9764,6.2778,159.1667,68.4445
+TarMAC-Style MAPPO,tarmac_mappo,medium,8,27.4932,3.8448,8.8889,256.1667,960.0
+R2C-MAPPO (Ours),r2c_mappo,medium,8,22.4903,1.0627,5.7778,190.5556,35.7222
+IPPO,ippo,large,2,35.7914,6.9591,1.7778,34.3889,0.0
+MAPPO (No Comm),mappo,large,2,35.8117,8.5595,1.8333,45.0,0.0
+Dense MAPPO,dense_mappo,large,2,29.3902,4.9382,1.6111,54.1667,240.0
+IC3Net-Style MAPPO,ic3net_mappo,large,2,27.1079,14.6117,1.1111,23.3333,0.5556
+TarMAC-Style MAPPO,tarmac_mappo,large,2,31.1204,4.2944,1.6667,46.4445,240.0
+R2C-MAPPO (Ours),r2c_mappo,large,2,21.7165,5.1274,1.0,35.7778,6.3889
+IPPO,ippo,large,4,31.1201,3.816,3.0556,79.8333,0.0
+MAPPO (No Comm),mappo,large,4,35.6094,2.9003,3.8333,93.0556,0.0
+Dense MAPPO,dense_mappo,large,4,22.9705,6.6602,3.0556,100.1111,1440.0
+IC3Net-Style MAPPO,ic3net_mappo,large,4,25.2765,8.6201,2.1667,58.6111,10.8333
+TarMAC-Style MAPPO,tarmac_mappo,large,4,34.1378,3.2696,3.8333,85.8333,480.0
+R2C-MAPPO (Ours),r2c_mappo,large,4,22.1059,4.1935,2.0556,66.3889,22.7222
+IPPO,ippo,large,6,30.1187,2.7015,5.2222,151.5,0.0
+MAPPO (No Comm),mappo,large,6,27.5824,4.2101,4.6111,181.6667,0.0
+Dense MAPPO,dense_mappo,large,6,15.1478,6.9914,4.4444,171.6667,3600.0
+IC3Net-Style MAPPO,ic3net_mappo,large,6,23.8417,7.3644,3.0,83.0,18.6111
+TarMAC-Style MAPPO,tarmac_mappo,large,6,29.3231,3.5675,5.2778,155.3334,720.0
+R2C-MAPPO (Ours),r2c_mappo,large,6,19.4663,4.5085,2.5555,109.1111,31.1111
+IPPO,ippo,large,8,24.2226,1.0604,5.5556,255.5,0.0
+MAPPO (No Comm),mappo,large,8,24.6967,6.3693,5.7778,275.1667,0.0
+Dense MAPPO,dense_mappo,large,8,2.9354,5.0532,4.4444,295.5555,6720.0
+IC3Net-Style MAPPO,ic3net_mappo,large,8,22.5375,7.7849,4.3333,151.2222,40.4444
+TarMAC-Style MAPPO,tarmac_mappo,large,8,26.1493,1.1849,6.4445,225.6111,960.0
+R2C-MAPPO (Ours),r2c_mappo,large,8,18.1891,1.9339,3.5556,193.8889,46.3889
+IPPO,ippo,bottleneck,2,37.6444,2.0729,2.1111,59.6111,0.0
+MAPPO (No Comm),mappo,bottleneck,2,40.2582,5.2045,2.4444,70.6667,0.0
+Dense MAPPO,dense_mappo,bottleneck,2,30.5657,13.3577,2.0555,72.8889,240.0
+IC3Net-Style MAPPO,ic3net_mappo,bottleneck,2,26.0693,13.5667,1.3889,57.0,0.2778
+TarMAC-Style MAPPO,tarmac_mappo,bottleneck,2,40.7873,5.6255,2.5,62.0556,240.0
+R2C-MAPPO (Ours),r2c_mappo,bottleneck,2,29.8367,5.5794,1.6111,59.1111,7.1667
+IPPO,ippo,bottleneck,4,31.11,5.9535,4.0556,134.8333,0.0
+MAPPO (No Comm),mappo,bottleneck,4,31.5433,4.9487,4.5,159.7222,0.0
+Dense MAPPO,dense_mappo,bottleneck,4,20.6625,7.5518,3.8333,169.6111,1440.0
+IC3Net-Style MAPPO,ic3net_mappo,bottleneck,4,26.5577,10.7864,3.0,94.7778,5.3333
+TarMAC-Style MAPPO,tarmac_mappo,bottleneck,4,29.8745,6.7427,4.5,163.1111,480.0
+R2C-MAPPO (Ours),r2c_mappo,bottleneck,4,26.1679,2.869,3.0555,118.7778,29.3333
+IPPO,ippo,bottleneck,6,22.222,4.5255,5.3333,277.8889,0.0
+MAPPO (No Comm),mappo,bottleneck,6,20.5601,4.3715,5.2222,295.7778,0.0
+Dense MAPPO,dense_mappo,bottleneck,6,4.6335,9.2001,4.1667,310.4444,3600.0
+IC3Net-Style MAPPO,ic3net_mappo,bottleneck,6,19.7216,9.2596,4.0556,202.5,19.1667
+TarMAC-Style MAPPO,tarmac_mappo,bottleneck,6,25.0115,1.2613,6.2778,267.7222,720.0
+R2C-MAPPO (Ours),r2c_mappo,bottleneck,6,18.9447,2.0476,3.9445,234.6667,57.7222
+IPPO,ippo,bottleneck,8,19.5326,5.0074,6.7222,388.3333,0.0
+MAPPO (No Comm),mappo,bottleneck,8,18.7001,1.9691,6.3889,419.1111,0.0
+Dense MAPPO,dense_mappo,bottleneck,8,-3.5835,11.8289,4.9444,430.5556,6720.0
+IC3Net-Style MAPPO,ic3net_mappo,bottleneck,8,15.9853,8.2452,4.6111,289.5,33.0556
+TarMAC-Style MAPPO,tarmac_mappo,bottleneck,8,16.8155,1.7534,7.0556,417.1111,960.0
+R2C-MAPPO (Ours),r2c_mappo,bottleneck,8,17.3931,3.9975,5.1667,323.6667,57.0556

@@ -78,9 +78,10 @@ export default function AnalyticsPage() {
   const currentStep = latestFrame?.step ?? 0;
   const totalMsgs = latestFrame?.stats?.total_messages ?? 0;
   const collisions = latestFrame?.stats?.total_collisions ?? 0;
-  const pdr = latestFrame?.channel_stats
-    ? `${(latestFrame.channel_stats.packet_delivery_ratio * 100).toFixed(1)}%`
-    : "--";
+  const pdr =
+    latestFrame?.channel_stats?.packet_delivery_ratio != null
+      ? `${(latestFrame.channel_stats.packet_delivery_ratio * 100).toFixed(1)}%`
+      : "N/A";
 
   return (
     <div className="flex-1 overflow-y-auto bg-slate-50 text-slate-800 p-6 space-y-6">
@@ -192,7 +193,9 @@ export default function AnalyticsPage() {
                       <td className="py-3 px-4 font-mono">{row.orders_mean.toFixed(2)}</td>
                       <td className="py-3 px-4 font-mono">{row.collisions_mean.toFixed(2)}</td>
                       <td className="py-3 px-4 font-mono">{row.attempted_msgs.toFixed(1)}</td>
-                      <td className="py-3 px-4 font-mono">{(row.pdr * 100).toFixed(1)}%</td>
+                      <td className="py-3 px-4 font-mono">
+                        {row.pdr != null ? `${(row.pdr * 100).toFixed(1)}%` : "N/A"}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

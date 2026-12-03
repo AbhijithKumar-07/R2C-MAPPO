@@ -9,7 +9,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple, Any
 import heapq
+import math
 import numpy as np
+
+
+def _hypot2(a: np.ndarray, b: np.ndarray) -> float:
+    return math.hypot(float(a[0]) - float(b[0]), float(a[1]) - float(b[1]))
 
 
 @dataclass
@@ -57,10 +62,16 @@ class RackBlock:
         Checks circle-vs-AABB collision and pushes circle out along minimum penetration axis.
         Returns (resolved_pos, collided).
         """
-        closest_x = float(np.clip(pos[0], self.min_x, self.max_x))
-        closest_y = float(np.clip(pos[1], self.min_y, self.max_y))
-        dx = float(pos[0]) - closest_x
-        dy = float(pos[1]) - closest_y
+        px = float(pos[0])
+        py = float(pos[1])
+        min_x = self.cx - self.half_w
+        max_x = self.cx + self.half_w
+        min_y = self.cy - self.half_h
+        max_y = self.cy + self.half_h
+        closest_x = min_x if px < min_x else (max_x if px > max_x else px)
+        closest_y = min_y if py < min_y else (max_y if py > max_y else py)
+        dx = px - closest_x
+        dy = py - closest_y
         dist_sq = dx * dx + dy * dy
 
         if dist_sq >= radius * radius:
@@ -68,25 +79,25 @@ class RackBlock:
 
         out = pos.copy()
         if dist_sq > 1e-12:
-            dist = float(np.sqrt(dist_sq))
+            dist = math.sqrt(dist_sq)
             overlap = radius - dist
-            out[0] += (dx / dist) * overlap
-            out[1] += (dy / dist) * overlap
+            out[0] = px + (dx / dist) * overlap
+            out[1] = py + (dy / dist) * overlap
         else:
             # Circle center inside AABB: push out along nearest edge
-            pen_left = abs(float(pos[0]) - self.min_x)
-            pen_right = abs(self.max_x - float(pos[0]))
-            pen_bottom = abs(float(pos[1]) - self.min_y)
-            pen_top = abs(self.max_y - float(pos[1]))
+            pen_left = abs(px - min_x)
+            pen_right = abs(max_x - px)
+            pen_bottom = abs(py - min_y)
+            pen_top = abs(max_y - py)
             min_pen = min(pen_left, pen_right, pen_bottom, pen_top)
             if min_pen == pen_left:
-                out[0] = self.min_x - radius
+                out[0] = min_x - radius
             elif min_pen == pen_right:
-                out[0] = self.max_x + radius
+                out[0] = max_x + radius
             elif min_pen == pen_bottom:
-                out[1] = self.min_y - radius
+                out[1] = min_y - radius
             else:
-                out[1] = self.max_y + radius
+                out[1] = max_y + radius
 
         return out, True
 
@@ -256,13 +267,14 @@ class NavigationGraph:
     ) -> int:
         if not self.nodes:
             return -1
-        order = np.argsort([float(np.linalg.norm(n - pos)) for n in self.nodes])
+        px, py = float(pos[0]), float(pos[1])
+        dists = [(math.hypot(float(n[0]) - px, float(n[1]) - py), i) for i, n in enumerate(self.nodes)]
+        dists.sort(key=lambda pair: pair[0])
         if blocked_boxes:
-            for idx in order:
-                nid = int(idx)
+            for _, nid in dists:
                 if not any(b.segment_intersects(pos, self.nodes[nid], margin=margin) for b in blocked_boxes):
                     return nid
-        return int(order[0])
+        return dists[0][1]
 
     def a_star(
         self,
@@ -322,7 +334,8 @@ class NavigationGraph:
             return [goal_pos]
 
         # Rank candidate start nodes by direct distance, preferring rack-free line-of-sight
-        all_dists = [(float(np.linalg.norm(n - start_pos)), i) for i, n in enumerate(self.nodes)]
+        sx, sy = float(start_pos[0]), float(start_pos[1])
+        all_dists = [(math.hypot(float(n[0]) - sx, float(n[1]) - sy), i) for i, n in enumerate(self.nodes)]
         all_dists.sort(key=lambda pair: pair[0])
 
         if blocked_boxes:
@@ -339,6 +352,7 @@ class NavigationGraph:
         if g_idx < 0:
             return [goal_pos]
         g_node_pos = self.nodes[g_idx]
+        gx, gy = float(g_node_pos[0]), float(g_node_pos[1])
 
         # Multi-source A* so the planner minimizes true (dist(start, u) + path(u -> g_idx))
         # and never detours into dead-end station access nodes.
@@ -349,7 +363,8 @@ class NavigationGraph:
             closed: set[int] = set()
             for d0, s_idx in start_cands:
                 g_score[s_idx] = d0
-                h0 = float(np.linalg.norm(self.nodes[s_idx] - g_node_pos))
+                sn = self.nodes[s_idx]
+                h0 = math.hypot(float(sn[0]) - gx, float(sn[1]) - gy)
                 heapq.heappush(open_heap, (d0 + h0, s_idx))
 
             while open_heap:
@@ -376,7 +391,8 @@ class NavigationGraph:
                     if tentative_g < g_score.get(nbr, float("inf")):
                         came_from[nbr] = curr
                         g_score[nbr] = tentative_g
-                        h = float(np.linalg.norm(self.nodes[nbr] - g_node_pos))
+                        nn = self.nodes[nbr]
+                        h = math.hypot(float(nn[0]) - gx, float(nn[1]) - gy)
                         heapq.heappush(open_heap, (tentative_g + h, nbr))
             return []
 

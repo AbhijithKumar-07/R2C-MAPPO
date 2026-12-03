@@ -43,6 +43,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--lambda-byte", type=float, default=0.0001)
     p.add_argument("--output-dir", type=str, default=None)
     p.add_argument("--resume-from", type=str, default=None)
+    p.add_argument("--device", type=str, default="auto", choices=["auto", "cpu", "cuda"])
+    p.add_argument("--eval-interval", type=int, default=10)
+    p.add_argument("--checkpoint-interval", type=int, default=10)
     p.add_argument("--no-gru", action="store_true")
     p.add_argument("--no-risk", action="store_true")
     p.add_argument("--no-trigger", action="store_true")
@@ -107,6 +110,8 @@ def main() -> None:
             total_env_steps=args.steps,
             num_envs=args.num_envs,
             rollout_steps=args.rollout_steps,
+            eval_interval_updates=args.eval_interval,
+            checkpoint_interval_updates=args.checkpoint_interval,
             output_dir=out_dir,
             resume_from=args.resume_from,
             warehouse=WarehouseConfig(
@@ -131,13 +136,14 @@ def main() -> None:
 
     def on_prog(row: dict) -> None:
         val_str = f" | val_ret={row['val_return']:.2f} val_ord={row['val_orders']:.2f}" if "val_return" in row else ""
+        pdr_str = f"{row['mean_pdr']:.2f}" if row.get("mean_pdr") is not None else "N/A"
         print(
             f"[{cfg.experiment_name}] upd={row['update']:03d} steps={row['env_steps']:7d} "
             f"ret={row['mean_return']:6.2f} ord={row['mean_orders']:.2f} coll={row['mean_collisions']:.2f} "
-            f"msgs={row['mean_attempted_msgs']:.1f} pdr={row['mean_pdr']:.2f}{val_str}"
+            f"msgs={row['mean_attempted_msgs']:.1f} pdr={pdr_str}{val_str}"
         )
 
-    trainer = HeadlessMARLTrainer(cfg, progress_callback=on_prog)
+    trainer = HeadlessMARLTrainer(cfg, device=args.device, progress_callback=on_prog)
     res = trainer.train()
     print(f"Training completed in {res['wall_time_s']}s | best_val_return={res['best_val_return']:.3f}")
     print(f"Best checkpoint: {res['best_checkpoint']}")

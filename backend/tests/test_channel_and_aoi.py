@@ -168,3 +168,15 @@ def test_aoi_cache_freshness_prediction_and_expiration():
     cache.update("agent_1", [], current_step=6)
     est6 = cache.get_neighbor_estimate("agent_1", "agent_0", current_step=6)
     assert not est6.has_data and est6.is_expired
+
+
+def test_pdr_undefined_when_zero_attempts():
+    cfg = ChannelConfig(channel_mode="ideal")
+    ch = StochasticChannelSimulator(cfg)
+    ch.reset(["agent_0", "agent_1"], seed=1)
+    ch.step(current_step=1, transmissions=[])
+    assert ch.metrics.attempted_messages == 0
+    assert ch.metrics.packet_delivery_ratio is None
+    d = ch.metrics.to_dict()
+    assert d["packet_delivery_ratio"] is None
+    assert d["pdr_defined"] is False

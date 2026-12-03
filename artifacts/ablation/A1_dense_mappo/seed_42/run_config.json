@@ -3,10 +3,10 @@
     "experiment_name": "A1_dense_mappo_s42",
     "algorithm": "dense_mappo",
     "seed": 42,
-    "total_env_steps": 6144,
-    "num_envs": 4,
-    "rollout_steps": 64,
-    "eval_interval_updates": 16,
+    "total_env_steps": 50000,
+    "num_envs": 12,
+    "rollout_steps": 128,
+    "eval_interval_updates": 8,
     "eval_episodes": 4,
     "checkpoint_interval_updates": 10,
     "output_dir": "artifacts\\ablation\\A1_dense_mappo\\seed_42",
@@ -75,7 +75,7 @@
     },
     "r2c_overrides": {}
   },
-  "config_hash": "ca98c1eaddad",
+  "config_hash": "de82a2ef3f6b",
   "r2c_config": {
     "algorithm_name": "dense_mappo",
     "obs_dim": 47,
@@ -110,8 +110,9 @@
     "clip_param": 0.2,
     "value_loss_coef": 0.5,
     "entropy_coef": 0.01,
-    "comm_entropy_coef": 0.005,
+    "comm_entropy_coef": 0.015,
     "lambda_risk_aux": 0.1,
+    "lambda_msg_aux": 0.05,
     "lambda_msg": 0.01,
     "lambda_byte": 0.0001,
     "max_grad_norm": 0.5,
@@ -120,5 +121,7 @@
     "normalize_obs": true
   },
   "actor_params": 27652,
-  "torch_version": "2.15.0+cpu"
+  "torch_version": "2.6.0+cu124",
+  "device": "cpu",
+  "cuda_available": true
 }

@@ -47,12 +47,12 @@ Configured purely via `R2CConfig` flags in `scripts/run_ablation.py`:
 # 2. Generate and validate procedural layouts
 .\.venv\Scripts\python.exe scripts/generate_layouts.py --preset medium --count 20
 
-# 3. Single training run
-.\.venv\Scripts\python.exe scripts/train.py --algorithm r2c_mappo --seed 42 --steps 50000 --num-envs 4
+# 3. Single training run (Stage 1: 100k, Stage 2 resume: 250k)
+.\.venv\Scripts\python.exe scripts/train.py --algorithm r2c_mappo --seed 42 --steps 100000 --num-envs 12 --rollout-steps 128 --max-steps 120 --device cpu
 
 # 4. Multi-seed benchmark & robustness suite (syncs to SQLite for /analytics)
-.\.venv\Scripts\python.exe scripts/run_research_suite.py --seeds 42 101 202 --steps 12288 --eval-episodes 8 --sync-db
+.\.venv\Scripts\python.exe scripts/run_research_suite.py --seeds 42 101 202 --steps 101376 --num-envs 12 --max-steps 120 --eval-episodes 8 --device cpu --sync-db
 
 # 5. Component ablation study
-.\.venv\Scripts\python.exe scripts/run_ablation.py --seeds 42 101 202 --steps 12288 --eval-episodes 8
+.\.venv\Scripts\python.exe scripts/run_ablation.py --seeds 42 101 --steps 50000 --num-envs 12 --rollout-steps 128 --eval-episodes 8 --device cpu
 ```

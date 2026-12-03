@@ -139,6 +139,8 @@ class StochasticChannelSimulator:
 
         # Release packets due at `current_step`
         delivered, expired, out_of_order = self.scheduler.pop_due_packets(current_step)
+        self.metrics.in_queue_messages = len(self.scheduler.queue)
+        self.metrics.bandwidth_deferred_events += self.scheduler.last_bw_deferred_count
 
         delivered_by_receiver: Dict[str, List[Packet]] = {}
         for pkt in delivered:

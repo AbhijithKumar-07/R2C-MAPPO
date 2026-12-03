@@ -43,6 +43,10 @@ export default function SimulationPage() {
   const [showRF, setShowRF] = useState(true);
   const [checkpoints, setCheckpoints] = useState<Array<{ label: string; file_path: string; id: number | null }>>([]);
   const [selectedCkpt, setSelectedCkpt] = useState<string>("");
+  const [policyStatusError, setPolicyStatusError] = useState<string | null>(null);
+  const [checkpointStatus, setCheckpointStatus] = useState<string>("not_requested");
+  const [actionSource, setActionSource] = useState<string>("heuristic_astar_planner");
+  const [fallbackActive, setFallbackActive] = useState<boolean>(false);
 
   useEffect(() => {
     fetchCheckpoints().then((list) => {
@@ -84,7 +88,7 @@ export default function SimulationPage() {
     const sd = override?.seed ?? layoutSeed;
     const ckpt = override?.ckpt ?? selectedCkpt;
     try {
-      await startSimulation({
+      const state = await startSimulation({
         algorithm: alg,
         policy_mode: mode,
         checkpoint_path: mode === "trained" && ckpt ? ckpt : null,
@@ -95,7 +99,16 @@ export default function SimulationPage() {
         fps: 20,
         random_seed: sd,
       });
-    } catch {}
+      setCheckpointStatus(state.checkpoint_status ?? "not_requested");
+      setActionSource(state.action_source ?? "heuristic_astar_planner");
+      setFallbackActive(Boolean(state.fallback_active));
+      setPolicyStatusError(state.inference_error ?? null);
+      if (state.policy_mode === "heuristic" && mode === "trained") {
+        setPolicyMode("heuristic");
+      }
+    } catch (err: any) {
+      setPolicyStatusError(err?.message || "Failed to start simulation");
+    }
   }
 
   async function handleSpeedChange(newSpeed: number) {
@@ -107,18 +120,35 @@ export default function SimulationPage() {
 
   async function handleLoadCkpt(path: string) {
     setSelectedCkpt(path);
-    setPolicyMode("trained");
+    setPolicyStatusError(null);
     try {
-      await loadSimulationCheckpoint({ checkpoint_path: path, algorithm });
-    } catch {}
+      const res = await loadSimulationCheckpoint({ checkpoint_path: path, algorithm });
+      setPolicyMode("trained");
+      setCheckpointStatus(res.checkpoint_status ?? "loaded");
+      setActionSource(res.action_source ?? "neural_actor");
+      setFallbackActive(Boolean(res.fallback_active));
+      setPolicyStatusError(res.inference_error ?? null);
+    } catch (err: any) {
+      setPolicyMode("heuristic");
+      setCheckpointStatus("load_error");
+      setActionSource("heuristic_fallback");
+      setFallbackActive(true);
+      setPolicyStatusError(err?.message || "Failed to load checkpoint");
+    }
   }
 
   const selectedAgent =
     latestFrame?.agents?.find((a) => a.id === selectedRobotId) || latestFrame?.agents?.[0];
   const activePolicyMode = latestFrame?.policy_mode ?? policyMode;
-  const pdrPct = latestFrame?.channel_stats
-    ? (latestFrame.channel_stats.packet_delivery_ratio * 100).toFixed(1)
-    : "100.0";
+  const activeActionSource = latestFrame?.action_source ?? actionSource;
+  const activeCkptStatus = latestFrame?.checkpoint_status ?? checkpointStatus;
+  const activeFallback = latestFrame?.fallback_active ?? fallbackActive;
+  const activeError = latestFrame?.inference_error ?? policyStatusError;
+  const pdrPct =
+    latestFrame?.channel_stats?.packet_delivery_ratio != null
+      ? `${(latestFrame.channel_stats.packet_delivery_ratio * 100).toFixed(1)}%`
+      : "N/A";
+  const meanAoiMs = latestFrame?.channel_stats?.mean_aoi_ms ?? 0;
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden bg-slate-50 select-none">
@@ -243,13 +273,24 @@ export default function SimulationPage() {
 
         {/* Right: Live Telemetry Badges */}
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <div className={`px-3 py-1 rounded-2xl border flex items-center gap-1.5 font-medium ${
-            activePolicyMode === "trained"
-              ? "bg-blue-50 border-blue-200 text-blue-800"
-              : "bg-amber-50 border-amber-200 text-amber-800"
-          }`}>
+          <div
+            className={`px-3 py-1 rounded-2xl border flex items-center gap-1.5 font-medium ${
+              activePolicyMode === "trained"
+                ? "bg-blue-50 border-blue-200 text-blue-800"
+                : activeFallback
+                ? "bg-red-50 border-red-200 text-red-800"
+                : "bg-amber-50 border-amber-200 text-amber-800"
+            }`}
+            title={`Action source: ${activeActionSource} | Checkpoint: ${activeCkptStatus}`}
+          >
             <Cpu className="w-3.5 h-3.5" />
-            <span>{activePolicyMode === "trained" ? "Trained Policy" : "Heuristic Mode"}</span>
+            <span>
+              {activePolicyMode === "trained"
+                ? `Trained Policy (${latestFrame?.algorithm ?? algorithm})`
+                : activeFallback
+                ? "Heuristic Fallback Active"
+                : "Heuristic Mode"}
+            </span>
           </div>
 
           <div className="px-3 py-1 rounded-2xl bg-slate-100 border border-slate-200/80 text-slate-700">
@@ -263,7 +304,9 @@ export default function SimulationPage() {
 
           <div className="px-3 py-1 rounded-2xl bg-blue-50 border border-blue-200/80 flex items-center gap-1 text-blue-800">
             <Radio className="w-3.5 h-3.5 text-blue-600" />
-            <span>{latestFrame?.stats?.total_messages ?? 0} Msgs · PDR {pdrPct}%</span>
+            <span>
+              {latestFrame?.stats?.total_messages ?? 0} Msgs · PDR {pdrPct} · AoI {meanAoiMs.toFixed(0)}ms
+            </span>
           </div>
 
           <div className="px-3 py-1 rounded-2xl bg-emerald-50 border border-emerald-200/80 flex items-center gap-1 text-emerald-800">
@@ -272,6 +315,21 @@ export default function SimulationPage() {
           </div>
         </div>
       </div>
+
+      {activeError && (
+        <div className="px-4 py-2 bg-red-50 border-b border-red-200 text-red-800 text-xs flex items-center justify-between">
+          <span>
+            <strong>Policy Status ({activeCkptStatus}):</strong> {activeError} — Running via{" "}
+            <code>{activeActionSource}</code>.
+          </span>
+          <button
+            onClick={() => setPolicyStatusError(null)}
+            className="text-red-700 hover:underline font-medium"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Main Viewport */}
       <div className="flex-1 flex overflow-hidden relative">

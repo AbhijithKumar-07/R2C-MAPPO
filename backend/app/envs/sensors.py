@@ -7,6 +7,7 @@ and fixed-dimension local observations supporting variable fleet sizes without g
 from __future__ import annotations
 
 from typing import Dict, List, Optional, Tuple
+import math
 import numpy as np
 
 from backend.app.envs.geometry import RackBlock, WarehouseLayout
@@ -20,15 +21,16 @@ def ray_circle_intersect(
     max_range: float,
 ) -> float:
     """Exact ray-circle intersection distance in [0, max_range]."""
-    oc = origin - center
-    c_coef = float(np.dot(oc, oc) - radius * radius)
+    ocx = float(origin[0]) - float(center[0])
+    ocy = float(origin[1]) - float(center[1])
+    c_coef = ocx * ocx + ocy * ocy - radius * radius
     if c_coef <= 0.0:
         return 0.0
-    b_coef = float(np.dot(oc, direction))
+    b_coef = ocx * float(direction[0]) + ocy * float(direction[1])
     disc = b_coef * b_coef - c_coef
     if disc < 0.0:
         return max_range
-    t = -b_coef - float(np.sqrt(disc))
+    t = -b_coef - math.sqrt(disc)
     if 0.0 <= t < max_range:
         return t
     return max_range
@@ -105,7 +107,7 @@ def compute_lidar(
             if t_peer < min_dist:
                 min_dist = t_peer
 
-        readings[idx] = np.clip(min_dist / rng_max, 0.0, 1.0)
+        readings[idx] = min(1.0, max(0.0, min_dist / rng_max))
 
     return readings
 
@@ -120,16 +122,20 @@ def compute_pairwise_ttc(
     Computes closing speed, Time-to-Collision (clamped to horizon), and minimum predicted
     separation over [0, horizon].
     """
-    dist = float(np.linalg.norm(rel_pos)) + 1e-8
-    closing_speed = float(-np.dot(rel_pos, rel_vel) / dist)
-    rel_speed_sq = float(np.dot(rel_vel, rel_vel))
+    rpx, rpy = float(rel_pos[0]), float(rel_pos[1])
+    rvx, rvy = float(rel_vel[0]), float(rel_vel[1])
+    dist = math.hypot(rpx, rpy) + 1e-8
+    dot_pv = rpx * rvx + rpy * rvy
+    closing_speed = -dot_pv / dist
+    rel_speed_sq = rvx * rvx + rvy * rvy
 
     if rel_speed_sq > 1e-8 and closing_speed > 0.0:
-        t_star = float(np.clip(-np.dot(rel_pos, rel_vel) / rel_speed_sq, 0.0, horizon))
+        t_raw = -dot_pv / rel_speed_sq
+        t_star = 0.0 if t_raw < 0.0 else (horizon if t_raw > horizon else t_raw)
     else:
         t_star = 0.0
 
-    d_min = float(np.linalg.norm(rel_pos + t_star * rel_vel))
+    d_min = math.hypot(rpx + t_star * rvx, rpy + t_star * rvy)
     if d_min <= combined_radius and closing_speed > 0.0:
         ttc = t_star
     elif closing_speed > 0.0:

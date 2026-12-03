@@ -13,21 +13,31 @@ from backend.app.rl.common.networks import init_weights
 class R2CMessageEncoder(nn.Module):
     """Encodes temporal latent z_i^t into compact continuous payload with explicit byte size."""
 
-    def __init__(self, hidden_dim: int = 64, message_dim: int = 12, header_bytes: int = 16):
+    def __init__(self, hidden_dim: int = 64, message_dim: int = 12, header_bytes: int = 16, aux_target_dim: int = 8):
         super().__init__()
         self.hidden_dim = hidden_dim
         self.message_dim = message_dim
         self.header_bytes = header_bytes
+        self.aux_target_dim = aux_target_dim
 
         self.encoder = nn.Sequential(
             nn.Linear(hidden_dim, message_dim),
             nn.LayerNorm(message_dim),
             nn.Tanh(),
         )
+        # Training-only auxiliary decoder so message_encoder receives direct kinematic/intent/risk gradients
+        self.aux_decoder = nn.Sequential(
+            nn.Linear(message_dim, 32),
+            nn.Tanh(),
+            nn.Linear(32, aux_target_dim),
+        )
         self.apply(init_weights)
 
     def forward(self, latent: torch.Tensor) -> torch.Tensor:
         return self.encoder(latent)
+
+    def decode_aux(self, msg: torch.Tensor) -> torch.Tensor:
+        return self.aux_decoder(msg)
 
     @property
     def payload_bytes(self) -> int:

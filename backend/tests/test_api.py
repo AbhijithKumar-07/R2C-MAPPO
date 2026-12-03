@@ -195,14 +195,41 @@ def test_r2c_checkpoint_loading_and_research_results_api(client, tmp_path):
     assert res_start.status_code == 200
     st = res_start.json()
     assert st["policy_mode"] == "trained"
+    assert st["checkpoint_status"] == "loaded"
+    assert st["action_source"] == "neural_actor"
+    assert st["fallback_active"] is False
+    assert st["inference_error"] is None
     assert st["layout_preset"] == "small"
 
     res_step = client.post("/api/simulation/control", json={"command": "step"})
     assert res_step.status_code == 200
     frame = res_step.json()["frame"]
     assert frame["policy_mode"] == "trained"
+    assert frame["action_source"] == "neural_actor"
+    assert frame["fallback_active"] is False
     assert "racks" in frame and len(frame["racks"]) >= 1
     assert "channel_stats" in frame
+    client.post("/api/simulation/stop")
+
+    # Verify missing checkpoint does NOT silently claim trained mode
+    res_missing = client.post(
+        "/api/simulation/start",
+        json={
+            "algorithm": "r2c_mappo",
+            "policy_mode": "trained",
+            "checkpoint_path": str(tmp_path / "does_not_exist.pt"),
+            "layout_preset": "small",
+            "num_agents": 4,
+            "random_seed": 1001,
+        },
+    )
+    assert res_missing.status_code == 200
+    st_miss = res_missing.json()
+    assert st_miss["policy_mode"] == "heuristic"
+    assert st_miss["checkpoint_status"] == "not_found"
+    assert st_miss["action_source"] == "heuristic_fallback"
+    assert st_miss["fallback_active"] is True
+    assert st_miss["inference_error"] is not None
     client.post("/api/simulation/stop")
 
     res_research = client.get("/api/experiments/research-results")

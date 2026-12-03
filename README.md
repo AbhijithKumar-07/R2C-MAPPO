@@ -51,53 +51,53 @@ CommMAPPO/
 │   │   ├── core/              # SimulationManager (trained .pt vs heuristic mode), TrainingManager
 │   │   ├── api/               # FastAPI REST endpoints (/simulation, /training, /experiments, /algorithms)
 │   │   └── db/                # SQLAlchemy ORM (experiments, metrics, evaluations, checkpoints)
-│   └── tests/                 # 72 automated pytest unit & integration tests
+│   └── tests/                 # Automated pytest unit & integration tests
 ├── configs/                   # Reproducible JSON experiment configs
-├── scripts/                   # train.py, evaluate.py, run_ablation.py, run_research_suite.py, generate_layouts.py
+├── scripts/                   # train.py, evaluate.py, run_ablation.py, run_research_suite.py, verify_trained_policy.py
 ├── frontend/                  # Next.js 15 Digital Twin (/simulation, /analytics, /algorithms, /training)
-├── artifacts/                 # Persisted checkpoints, research_suite/, ablation/, layouts/
-└── docs/                      # Audit, status, methodology, protocol, architecture & results report
+├── artifacts/                 # Persisted checkpoints, research_suite/, ablation/, extended_250k/, layouts/
+└── docs/                      # Audit, status, integration, extended training, and validation reports
 ```
 
 ---
 
 ## 4. Implementation & Evaluation Status
 
-### (i) Implemented & Automated-Test Verified
-- **Backend test suite (`pytest backend/tests -v`):** **72 of 72 tests passing** (covering procedural layouts across 4 presets, variable fleet sizes $N=2..8$, LiDAR vs. racks/walls, Bernoulli/Gilbert-Elliott/delay/queue/TTL channel, source-timestamp AoI & CV prediction, gradient flow across all 5 R2C components, checkpoint round-trip inference, FastAPI & WebSockets).
-- **Frontend verification (`npx tsc --noEmit` & `npm run build`):** **0 TypeScript errors**, Next.js 15 production build verified (11/11 routes).
-- **Decoupled Simulation & UI:** Training runs headlessly via CLI without FastAPI or WebSockets; `/simulation` explicitly displays `Trained Policy` vs `Heuristic Mode` and loads real `.pt` checkpoints. `/analytics` consumes real backend JSON/DB results with zero hardcoded chart arrays.
+### (i) Implemented & Automated-Test / Runtime Verified
+- **Backend test suite (`pytest backend/tests -v`):** Covers procedural layouts across 4 presets, variable fleet sizes $N=2..8$, LiDAR vs. racks/walls, Bernoulli/Gilbert-Elliott/delay/queue/TTL channel, undefined (`None`/`N/A`) PDR on zero transmissions, source-timestamp AoI & CV prediction, gradient flow across all 5 R2C components (including auxiliary message reconstruction), GRU hidden-state persistence/isolation/reset, explicit fallback error signaling, FastAPI & WebSockets.
+- **Frontend verification (`npx tsc --noEmit` & `npm run build`):** **0 TypeScript errors**, Next.js 15 production build verified (11/11 routes); live Next.js + FastAPI HTTP/API integration verified against real 100k & 250k `.pt` checkpoints.
+- **Decoupled Simulation & UI:** Training runs headlessly via CLI without FastAPI or WebSockets; `/simulation` explicitly displays `Trained Policy (r2c_mappo)` vs `Heuristic Mode` (`fallback_active`, `action_source`, `inference_error`) and loads real `.pt` checkpoints. `/analytics` consumes persisted SQLite experiments + backend `research_results.json` & `ablation_results.json`.
 
-### (ii) Pilot Trained & Evaluated (Actual Measured Outputs)
-- **Multi-seed pilot suite (`scripts/run_research_suite.py`, 3 seeds, `8,192` steps/seed):** Evaluated `Heuristic-A*`, `IPPO`, `MAPPO`, `Dense MAPPO`, `IC3Net-Style`, `TarMAC-Style`, `TGN-APC-Style`, `MA-DyRoLT-Style`, and `R2C-MAPPO` across 11 channel stress scenarios and 12 layout/fleet combinations. See [RESEARCH_RESULTS_REPORT.md](file:///c:/Users/abhiy/OneDrive/Desktop/R2C-MAPPO/docs/RESEARCH_RESULTS_REPORT.md).
-  - `R2C-MAPPO` reduced attempted messages by **97.7%** vs. `Dense MAPPO` (`33.7` vs `1,440.0` msgs/ep) while preserving **`PDR = 1.000`** under `256 B/step` bandwidth limits and `200 ms` delay (vs `0.250` and `0.519` for `Dense MAPPO`).
-- **Component ablation suite (`scripts/run_ablation.py`, 2 seeds, `6,144` steps/seed):** Demonstrated that removing risk estimation increases collisions by `+44.3%`, fixed Top-1 increases messages to `153.5/ep`, and `A5_plus_cache_only` outperformed full AoI weighting at the 6k-step pilot budget.
-
-### (iii) Planned / Extended Compute
-- High-budget GPU training ($100,000$–$1,000,000+$ environment steps across $5$–$10$ seeds) to achieve full multi-order convergence beyond the CPU pilot budget.
+### (ii) Higher-Budget Trained & Validated Results (Measured Outputs)
+- **Multi-seed 100k suite ([research_results.json](file:///c:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/artifacts/research_suite/research_results.json), [EXTENDED_TRAINING_REPORT.md](file:///c:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/docs/EXTENDED_TRAINING_REPORT.md), [FINAL_EXPERIMENTAL_VALIDATION.md](file:///c:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/docs/FINAL_EXPERIMENTAL_VALIDATION.md)):** Trained all `8` algorithms (`ippo`, `mappo`, `dense_mappo`, `ic3net_mappo`, `tarmac_mappo`, `tgn_apc_mappo`, `ma_dyrolt_mappo`, `r2c_mappo`) across `3` seeds `[42, 101, 202]` for **`101,376` steps/seed** (`24` saved `.pt` checkpoints) and evaluated across `11` channel conditions × `8` held-out test episodes + `16` layout/fleet combinations (`N ∈ {2,4,6,8}`).
+  - `R2C-MAPPO` reduced attempted messages by **98.8%** vs. `Dense MAPPO` (`17.2` vs `1,440.0` msgs/ep in `ideal`) and **96.4%** vs. `TarMAC-Style MAPPO` (`480.0` msgs/ep), preserving **`PDR = 1.000`** with **0 queue drops** under strict `256 B/step` bandwidth limits (vs `0.250` / `1,067` queue drops for `Dense MAPPO`).
+  - Under congested `bottleneck` (`N=8`), `R2C-MAPPO` achieved `+17.39` return (`5.17` orders, `57.06` msgs) while `Dense MAPPO` degraded to `-3.58` return (`6,720` msgs).
+- **Stage 2 250k `r2c_mappo` extension (`seed=42`, [evaluation_summary.csv](file:///c:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/artifacts/extended_250k/evaluation_summary.csv)):** Resumed `r2c_mappo` to **`250,368` steps** (`best_val_return=36.255`), reaching **`37.67–40.30` return** and **`4.38–4.75` orders/ep** on `N=4` stress scenarios (matching `Heuristic-A*` at `4.63` orders/ep) and **`7.13` orders/ep** at `N=8` (vs `7.00` for `Heuristic-A*`).
+- **Component ablation suite (`scripts/run_ablation.py`, 2 seeds, `50,688` steps/seed, [ablation_summary.csv](file:///c:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/artifacts/ablation/ablation_summary.csv)):** Across `11` variants, removing risk features (`R1_no_risk`) collapsed event triggering to `0.0` msgs/ep, while full `A6_full_r2c_mappo` (`6.37` ret, `0.94` ord) outperformed raw stale caching without AoI prediction (`A5_plus_cache_only` / `R4_no_aoi_pred`: `3.63` ret, `0.63` ord), reversing the pre-fix 6k pilot failure.
+- *Historical Reference:* Pre-fix `6k/8k` pilot findings and discovered issues are documented in [RESEARCH_RESULTS_REPORT.md](file:///c:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/docs/RESEARCH_RESULTS_REPORT.md).
 
 ---
 
 ## 5. Reproducible Commands
 
 ```powershell
-# 1. Run complete backend test suite (72 tests)
+# 1. Run complete backend test suite
 .\.venv\Scripts\python.exe -m pytest backend/tests -v
 
-# 2. Generate & validate procedural warehouse layouts
-.\.venv\Scripts\python.exe scripts/generate_layouts.py --preset medium --count 20
+# 2. Verify neural policy & GRU inference on a trained checkpoint
+.\.venv\Scripts\python.exe scripts/verify_trained_policy.py artifacts/research_suite/runs/r2c_mappo/seed_42/checkpoints/best_val.pt
 
 # 3. Headless training (R2C-MAPPO or any baseline)
-.\.venv\Scripts\python.exe scripts/train.py --algorithm r2c_mappo --seed 42 --steps 50000 --num-envs 4
+.\.venv\Scripts\python.exe scripts/train.py --algorithm r2c_mappo --seed 42 --steps 100000 --num-envs 12 --rollout-steps 128 --max-steps 120 --device cpu
 
 # 4. Evaluate checkpoints on held-out test layouts & robustness suite
-.\.venv\Scripts\python.exe scripts/evaluate.py --checkpoints R2C=artifacts/research_suite/runs/r2c_mappo/seed_42/checkpoints/best_val.pt --include-heuristic --robustness
+.\.venv\Scripts\python.exe scripts/evaluate.py --checkpoints R2C=artifacts/extended_250k/r2c_mappo_s42/checkpoints/best_val.pt --include-heuristic --robustness --fleet-sweep 2 4 6 8
 
 # 5. Run full multi-seed benchmark & DB sync
-.\.venv\Scripts\python.exe scripts/run_research_suite.py --seeds 42 101 202 --steps 8192 --eval-episodes 4 --sync-db
+.\.venv\Scripts\python.exe scripts/run_research_suite.py --seeds 42 101 202 --steps 101376 --num-envs 12 --max-steps 120 --eval-episodes 8 --device cpu --sync-db
 
 # 6. Run backend FastAPI server & Next.js frontend
-.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
+.\.venv\Scripts\uvicorn.exe backend.app.main:app --host 0.0.0.0 --port 8000
 cd frontend; npm run build; npm run start -- -p 3000
 ```
 
@@ -107,5 +107,6 @@ cd frontend; npm run build; npm run start -- -p 3000
 
 - **Synthetic Channel Abstraction:** Channel loss, Gilbert-Elliott bursts, latency queues, and bandwidth limits are discrete-time abstractions rather than physical RF propagation models.
 - **Simulation-Only Validation:** All results are measured in the continuous 2D warehouse simulator without physical AMR deployment.
-- **Pilot Compute Budget:** Multi-seed CPU experiments (`6,144–8,192` steps/seed) validate communication efficiency, PDR robustness, and ablation trends, but longer GPU runs (`100k+` steps) are required for full task-completion convergence.
+- **Asymmetric Stage 2 Budget:** Fair multi-seed (`n=3`) comparisons across all `8` algorithms are measured at `101,376` steps/seed; the `250k` extension was run on `r2c_mappo` (`seed=42`) only (`5+` seeds at `250k` across all baselines remains future GPU/cluster compute).
+- **50k Ablation Horizon:** Higher-capacity full R2C-MAPPO modules continue improving well past `50k` steps (`29.35` at `100k` -> `40.08` at `250k`), whereas simpler trigger variants (`A2`) peak earlier at `50k`.
 - **Adapted Baselines:** `IC3Net-Style`, `TarMAC-Style`, `TGN-APC-Style`, and `MA-DyRoLT-Style` are adaptations to continuous warehouse CTDE and should not be cited as literal reproductions of their original discrete/VMAS implementations.

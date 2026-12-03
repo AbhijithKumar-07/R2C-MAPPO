@@ -101,7 +101,10 @@ export async function loadSimulationCheckpoint(params: {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),
   });
-  if (!res.ok) throw new Error("Failed to load checkpoint");
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(errBody.detail || "Failed to load checkpoint");
+  }
   return res.json();
 }
 

@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT_DIR))
 from backend.app.communication.link_model import ChannelConfig
 from backend.app.envs.layout_generator import TEST_LAYOUT_SEEDS
 from backend.app.envs.warehouse_env import WarehouseConfig, WarehouseRewardConfig
-from backend.app.evaluation.suite import evaluate_policy_episodes, mean_std_ci95
+from backend.app.evaluation.suite import evaluate_policy_episodes, mean_std_ci95, optional_mean_std_ci95
 from backend.app.rl.r2c.r2c_mappo import R2CMAPPOPolicy
 from backend.app.rl.trainers.r2c_trainer import HeadlessMARLTrainer, TrainRunConfig
 
@@ -72,9 +72,14 @@ def main() -> None:
     p.add_argument("--seeds", type=int, nargs="+", default=[42, 101, 202])
     p.add_argument("--steps", type=int, default=20000)
     p.add_argument("--num-envs", type=int, default=4)
+    p.add_argument("--rollout-steps", type=int, default=128)
+    p.add_argument("--eval-interval", type=int, default=8)
     p.add_argument("--eval-episodes", type=int, default=8)
     p.add_argument("--variants", nargs="*", default=["A0_mappo_no_comm", "A1_dense_mappo", "A4_plus_adaptive_topk", "A6_full_r2c_mappo"])
     p.add_argument("--output-dir", type=str, default="artifacts/ablation")
+    p.add_argument("--device", type=str, default="auto")
+    p.add_argument("--skip-existing", action="store_true")
+    p.add_argument("--no-export", action="store_true", help="Skip overwriting summary files during sharded runs")
     args = p.parse_args()
 
     out_dir = Path(args.output_dir)
@@ -97,24 +102,36 @@ def main() -> None:
         returns, orders, colls, msgs, pdrs, aois = [], [], [], [], [], []
         for seed in args.seeds:
             run_dir = out_dir / var_name / f"seed_{seed}"
-            rcfg = TrainRunConfig(
-                experiment_name=f"{var_name}_s{seed}",
-                algorithm=spec["algorithm"],
-                seed=seed,
-                total_env_steps=args.steps,
-                num_envs=args.num_envs,
-                rollout_steps=64,
-                eval_interval_updates=16,
-                eval_episodes=4,
-                output_dir=str(run_dir),
-                warehouse=wh_cfg,
-                reward=rw_cfg,
-                channel=channel_cfg,
-                r2c_overrides=dict(spec["overrides"]),
-            )
-            trainer = HeadlessMARLTrainer(rcfg)
-            tr = trainer.train()
-            pol = R2CMAPPOPolicy.load_checkpoint(Path(tr["best_checkpoint"]), load_optimizers=False)
+            ckpt_file = run_dir / "checkpoints" / "best_val.pt"
+            hist_file = run_dir / "train_history.json"
+            if args.skip_existing and ckpt_file.exists() and hist_file.exists():
+                hist_loaded = json.loads(hist_file.read_text())
+                if hist_loaded and hist_loaded[-1].get("env_steps", 0) >= args.steps:
+                    pol = R2CMAPPOPolicy.load_checkpoint(ckpt_file, load_optimizers=False)
+                else:
+                    pol = None
+            else:
+                pol = None
+
+            if pol is None:
+                rcfg = TrainRunConfig(
+                    experiment_name=f"{var_name}_s{seed}",
+                    algorithm=spec["algorithm"],
+                    seed=seed,
+                    total_env_steps=args.steps,
+                    num_envs=args.num_envs,
+                    rollout_steps=args.rollout_steps,
+                    eval_interval_updates=args.eval_interval,
+                    eval_episodes=4,
+                    output_dir=str(run_dir),
+                    warehouse=wh_cfg,
+                    reward=rw_cfg,
+                    channel=channel_cfg,
+                    r2c_overrides=dict(spec["overrides"]),
+                )
+                trainer = HeadlessMARLTrainer(rcfg, device=args.device)
+                tr = trainer.train()
+                pol = R2CMAPPOPolicy.load_checkpoint(Path(tr["best_checkpoint"]), load_optimizers=False)
             ev = evaluate_policy_episodes(
                 policy=pol,
                 warehouse_config=WarehouseConfig(num_agents=4, max_agents=8, max_steps=120, seed_pool=TEST_LAYOUT_SEEDS[:200]),
@@ -134,25 +151,28 @@ def main() -> None:
         o_st = mean_std_ci95(orders)
         c_st = mean_std_ci95(colls)
         m_st = mean_std_ci95(msgs)
+        p_st = optional_mean_std_ci95(pdrs)
         row = {
             "variant": var_name,
             "seeds": len(args.seeds),
+            "steps_per_seed": args.steps,
             "return_mean": r_st["mean"], "return_std": r_st["std"], "return_ci95": r_st["ci95"],
             "orders_mean": o_st["mean"], "orders_std": o_st["std"],
             "collisions_mean": c_st["mean"], "collisions_std": c_st["std"],
             "msgs_mean": m_st["mean"], "msgs_std": m_st["std"],
-            "pdr_mean": mean_std_ci95(pdrs)["mean"],
+            "pdr_mean": p_st["mean"],
             "aoi_ms_mean": mean_std_ci95(aois)["mean"],
         }
         summary_rows.append(row)
         print(f"{var_name:24s} | ret={row['return_mean']:.2f}±{row['return_std']:.2f} | ord={row['orders_mean']:.2f} | msgs={row['msgs_mean']:.1f}")
 
-    (out_dir / "ablation_results.json").write_text(json.dumps(summary_rows, indent=2))
-    if summary_rows:
-        with (out_dir / "ablation_summary.csv").open("w", newline="", encoding="utf-8") as f:
-            writer = csv.DictWriter(f, fieldnames=list(summary_rows[0].keys()))
-            writer.writeheader()
-            writer.writerows(summary_rows)
+    if not args.no_export:
+        (out_dir / "ablation_results.json").write_text(json.dumps(summary_rows, indent=2))
+        if summary_rows:
+            with (out_dir / "ablation_summary.csv").open("w", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=list(summary_rows[0].keys()))
+                writer.writeheader()
+                writer.writerows(summary_rows)
 
 
 if __name__ == "__main__":

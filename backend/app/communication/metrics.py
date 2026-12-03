@@ -7,7 +7,7 @@ TTL expirations, out-of-order deliveries, latency, and Age of Information (AoI).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 import numpy as np
 
 
@@ -17,6 +17,8 @@ class ChannelMetrics:
     attempted_messages: int = 0
     attempted_bytes: int = 0
     queued_messages: int = 0
+    in_queue_messages: int = 0
+    bandwidth_deferred_events: int = 0
     delivered_messages: int = 0
     delivered_bytes: int = 0
     dropped_channel_messages: int = 0
@@ -38,6 +40,8 @@ class ChannelMetrics:
         self.attempted_messages = 0
         self.attempted_bytes = 0
         self.queued_messages = 0
+        self.in_queue_messages = 0
+        self.bandwidth_deferred_events = 0
         self.delivered_messages = 0
         self.delivered_bytes = 0
         self.dropped_channel_messages = 0
@@ -56,27 +60,28 @@ class ChannelMetrics:
         self.prediction_errors.clear()
 
     @property
-    def packet_delivery_ratio(self) -> float:
+    def packet_delivery_ratio(self) -> Optional[float]:
+        """Returns delivered/attempted when attempted > 0, else None (undefined under silence)."""
         if self.attempted_messages == 0:
-            return 1.0
+            return None
         return float(self.delivered_messages / self.attempted_messages)
 
     @property
-    def channel_loss_rate(self) -> float:
+    def channel_loss_rate(self) -> Optional[float]:
         if self.attempted_messages == 0:
-            return 0.0
+            return None
         return float(self.dropped_channel_messages / self.attempted_messages)
 
     @property
-    def queue_drop_rate(self) -> float:
+    def queue_drop_rate(self) -> Optional[float]:
         if self.attempted_messages == 0:
-            return 0.0
+            return None
         return float(self.dropped_queue_messages / self.attempted_messages)
 
     @property
-    def expiry_rate(self) -> float:
+    def expiry_rate(self) -> Optional[float]:
         if self.attempted_messages == 0:
-            return 0.0
+            return None
         return float(self.expired_messages / self.attempted_messages)
 
     @property
@@ -113,6 +118,9 @@ class ChannelMetrics:
         return {
             "attempted_messages": self.attempted_messages,
             "attempted_bytes": self.attempted_bytes,
+            "queued_messages": self.queued_messages,
+            "in_queue_messages": self.in_queue_messages,
+            "bandwidth_deferred_events": self.bandwidth_deferred_events,
             "delivered_messages": self.delivered_messages,
             "delivered_bytes": self.delivered_bytes,
             "dropped_channel_messages": self.dropped_channel_messages,
@@ -121,6 +129,7 @@ class ChannelMetrics:
             "expired_messages": self.expired_messages,
             "out_of_order_messages": self.out_of_order_messages,
             "packet_delivery_ratio": self.packet_delivery_ratio,
+            "pdr_defined": self.attempted_messages > 0,
             "channel_loss_rate": self.channel_loss_rate,
             "queue_drop_rate": self.queue_drop_rate,
             "expiry_rate": self.expiry_rate,

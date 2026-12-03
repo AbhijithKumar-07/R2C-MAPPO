@@ -76,8 +76,9 @@ class R2CConfig:
     clip_param: float = 0.2
     value_loss_coef: float = 0.5
     entropy_coef: float = 0.01
-    comm_entropy_coef: float = 0.005
+    comm_entropy_coef: float = 0.015
     lambda_risk_aux: float = 0.10
+    lambda_msg_aux: float = 0.05
     lambda_msg: float = 0.01
     lambda_byte: float = 0.0001
     max_grad_norm: float = 0.5
@@ -507,9 +508,9 @@ class R2CMAPPOPolicy:
             else:
                 values_np = self.critic(obs_t).squeeze(-1).cpu().numpy().reshape(E, N).astype(np.float32)
 
-        actions_np = actions_t.cpu().numpy().reshape(E, N, self.config.action_dim).astype(np.float32)
-        action_lp_np = action_lp_t.cpu().numpy().reshape(E, N).astype(np.float32)
-        next_hid_np = next_hid.cpu().numpy().reshape(E, N, self.config.hidden_dim).astype(np.float32)
+        actions_np = actions_t.cpu().numpy().reshape(E, N, self.config.action_dim).astype(np.float32) * active_masks[..., None]
+        action_lp_np = action_lp_t.cpu().numpy().reshape(E, N).astype(np.float32) * active_masks
+        next_hid_np = next_hid.cpu().numpy().reshape(E, N, self.config.hidden_dim).astype(np.float32) * active_masks[..., None]
         gate_dec_np = gate_dec_t.cpu().numpy().reshape(E, N).astype(np.float32)
         gate_prob_np = gate_prob_t.cpu().numpy().reshape(E, N).astype(np.float32)
         gate_lp_np = gate_lp_t.cpu().numpy().reshape(E, N).astype(np.float32)
@@ -668,6 +669,18 @@ class R2CMAPPOPolicy:
 
                 # Policy-controlled communication decisions (PPO clipped surrogate)
                 comm_loss = torch.tensor(0.0, device=self.device)
+                if cfg.enable_comm:
+                    # Auxiliary kinematic/intent/risk reconstruction loss so message_encoder learns meaningful payloads
+                    encoded_msg = self.message_encoder(latent.detach())
+                    pred_aux = self.message_encoder.decode_aux(encoded_msg)
+                    # obs indices: [0,1]=vel, [7]=cargo, [8,9]=rel_goal, [13,14]=rel_wp, plus risk_targets
+                    aux_target = torch.cat(
+                        [obs[:, [0, 1, 7, 8, 9, 13, 14]], risk_targets],
+                        dim=-1,
+                    )
+                    msg_aux_loss = nn.functional.mse_loss(pred_aux, aux_target)
+                    comm_loss = comm_loss + cfg.lambda_msg_aux * msg_aux_loss
+
                 if cfg.enable_comm and (cfg.use_event_trigger or (cfg.use_adaptive_topk and not cfg.broadcast_mode)):
                     mean_aoi = raw_ctx[:, cfg.message_dim : cfg.message_dim + 1]
                     mean_unc = raw_ctx[:, cfg.message_dim + 1 : cfg.message_dim + 2]
@@ -686,6 +699,7 @@ class R2CMAPPOPolicy:
                         comm_loss = comm_loss - torch.min(g_s1, g_s2).mean() - cfg.comm_entropy_coef * gate_ent.mean()
 
                     if not cfg.broadcast_mode:
+                        sent_mask = batch["gate_decisions"] if cfg.use_event_trigger else torch.ones_like(batch["gate_decisions"])
                         k_lp, k_ent, rec_lp, rec_ent = self.router.evaluate_routing(
                             latent.detach(),
                             batch["candidate_feats"],
@@ -693,13 +707,14 @@ class R2CMAPPOPolicy:
                             batch["k_decisions"],
                             batch["recipient_slots"],
                         )
-                        if cfg.use_adaptive_topk:
+                        if cfg.use_adaptive_topk and sent_mask.sum() > 0:
                             k_ratio = torch.exp(k_lp - batch["old_k_log_probs"])
-                            k_s1 = k_ratio * advantages
-                            k_s2 = torch.clamp(k_ratio, 1.0 - cfg.clip_param, 1.0 + cfg.clip_param) * advantages
-                            comm_loss = comm_loss - torch.min(k_s1, k_s2).mean() - cfg.comm_entropy_coef * k_ent.mean()
+                            k_s1 = k_ratio * advantages * sent_mask
+                            k_s2 = torch.clamp(k_ratio, 1.0 - cfg.clip_param, 1.0 + cfg.clip_param) * advantages * sent_mask
+                            comm_loss = comm_loss - (torch.min(k_s1, k_s2).sum() / (sent_mask.sum() + 1e-6))
+                            comm_loss = comm_loss - cfg.comm_entropy_coef * (k_ent * sent_mask).sum() / (sent_mask.sum() + 1e-6)
 
-                        has_rec = (batch["recipient_slots"][:, 0] >= 0).float()
+                        has_rec = ((batch["recipient_slots"][:, 0] >= 0).float()) * sent_mask
                         if has_rec.sum() > 0:
                             r_ratio = torch.exp(rec_lp - batch["old_recipient_log_probs"])
                             r_s1 = r_ratio * advantages * has_rec
@@ -791,13 +806,16 @@ class R2CMAPPOPolicy:
         policy.risk_estimator.load_state_dict(ckpt["risk_estimator"])
         policy.event_trigger.load_state_dict(ckpt["event_trigger"])
         policy.router.load_state_dict(ckpt["router"])
-        policy.message_encoder.load_state_dict(ckpt["message_encoder"])
+        policy.message_encoder.load_state_dict(ckpt["message_encoder"], strict=False)
         policy.context_projector.load_state_dict(ckpt["context_projector"])
         policy.actor.load_state_dict(ckpt["actor"])
         policy.critic.load_state_dict(ckpt["critic"])
         if load_optimizers:
             policy.actor_optimizer.load_state_dict(ckpt["actor_optimizer"])
-            policy.comm_optimizer.load_state_dict(ckpt["comm_optimizer"])
+            try:
+                policy.comm_optimizer.load_state_dict(ckpt["comm_optimizer"])
+            except Exception:
+                pass
             policy.critic_optimizer.load_state_dict(ckpt["critic_optimizer"])
         policy.total_steps = int(ckpt.get("total_steps", 0))
         policy.total_episodes = int(ckpt.get("total_episodes", 0))

@@ -78,6 +78,7 @@ def main() -> None:
                 deterministic=True,
                 heuristic=m["heuristic"],
             )
+            pdr_val = res["pdr_stats"]["mean"]
             row = {
                 "model": m["label"],
                 "scenario": sc["name"],
@@ -92,18 +93,24 @@ def main() -> None:
                 "coll_rate_1k": res["collision_rate_stats"]["mean"],
                 "attempted_msgs": res["mean_attempted_messages"],
                 "delivered_msgs": res["delivered_messages_stats"]["mean"],
+                "dropped_channel_msgs": res["dropped_channel_stats"]["mean"],
+                "dropped_queue_msgs": res["dropped_queue_stats"]["mean"],
+                "expired_msgs": res["expired_messages_stats"]["mean"],
+                "in_queue_msgs": res["in_queue_messages_stats"]["mean"],
+                "bw_deferred_events": res["bandwidth_deferred_stats"]["mean"],
                 "attempted_bytes": res["attempted_bytes_stats"]["mean"],
-                "pdr": res["pdr_stats"]["mean"],
+                "pdr": pdr_val,
                 "mean_latency_ms": res["latency_ms_stats"]["mean"],
                 "mean_aoi_ms": res["aoi_ms_stats"]["mean"],
                 "comm_rate": res["comm_rate_stats"]["mean"],
                 "pred_error": res["prediction_error_stats"]["mean"],
             }
             all_rows.append(row)
+            pdr_str = f"{row['pdr']:.3f}" if row["pdr"] is not None else "N/A"
             print(
                 f"{row['model']:18s} | {row['scenario']:16s} | ret={row['mean_return']:6.2f} "
                 f"| ord={row['mean_orders']:5.2f} | coll={row['mean_collisions']:5.2f} "
-                f"| msgs={row['attempted_msgs']:6.1f} | pdr={row['pdr']:.3f} | aoi={row['mean_aoi_ms']:.1f}ms"
+                f"| msgs={row['attempted_msgs']:6.1f} | pdr={pdr_str} | aoi={row['mean_aoi_ms']:.1f}ms"
             )
 
         if args.fleet_sweep:
@@ -139,6 +146,11 @@ def main() -> None:
                         "coll_rate_1k": res["collision_rate_stats"]["mean"],
                         "attempted_msgs": res["mean_attempted_messages"],
                         "delivered_msgs": res["delivered_messages_stats"]["mean"],
+                        "dropped_channel_msgs": res["dropped_channel_stats"]["mean"],
+                        "dropped_queue_msgs": res["dropped_queue_stats"]["mean"],
+                        "expired_msgs": res["expired_messages_stats"]["mean"],
+                        "in_queue_msgs": res["in_queue_messages_stats"]["mean"],
+                        "bw_deferred_events": res["bandwidth_deferred_stats"]["mean"],
                         "attempted_bytes": res["attempted_bytes_stats"]["mean"],
                         "pdr": res["pdr_stats"]["mean"],
                         "mean_latency_ms": res["latency_ms_stats"]["mean"],

@@ -486,14 +486,24 @@ class WarehouseEnv:
         rc = self.reward_config
         rewards: Dict[str, float] = {}
         per_agent_terms: Dict[str, Dict[str, float]] = {}
+        cached_waypoints: Dict[str, List[np.ndarray]] = {}
 
         for aid in self.active_agent_ids:
             rob = self.robots[aid]
             order = self.task_manager.agent_orders[aid]
             ev = task_events[aid]
 
-            # Geodesic waypoint path progress toward current order target
-            curr_dist = self._geodesic_dist(rob.pos, order.current_target_pos, closure_blocks)
+            # Geodesic waypoint path progress toward current order target (cache waypoints for obs builder)
+            wps = self.layout.nav_graph.shortest_waypoints(
+                rob.pos, order.current_target_pos, blocked_boxes=closure_blocks, margin=self.config.agent_radius * 0.5
+            )
+            cached_waypoints[aid] = wps
+            if not wps:
+                curr_dist = float(np.linalg.norm(order.current_target_pos - rob.pos))
+            else:
+                curr_dist = float(np.linalg.norm(wps[0] - rob.pos))
+                for wi in range(len(wps) - 1):
+                    curr_dist += float(np.linalg.norm(wps[wi + 1] - wps[wi]))
             if ev["picked_up"] or ev["delivered"]:
                 progress = 0.0
             else:
@@ -536,7 +546,7 @@ class WarehouseEnv:
             self.reward_breakdown["efficiency_penalty"] += float(eff_p)
             self.reward_breakdown["comm_cost"] += float(comm_p)
 
-        observations, infos = self._collect_observations_and_infos(per_agent_terms)
+        observations, infos = self._collect_observations_and_infos(per_agent_terms, cached_waypoints=cached_waypoints)
 
         truncated = self.current_step >= self.config.max_steps
         terminations = {aid: False for aid in self.active_agent_ids}
@@ -567,6 +577,7 @@ class WarehouseEnv:
     def _collect_observations_and_infos(
         self,
         per_agent_reward_terms: Dict[str, Dict[str, float]],
+        cached_waypoints: Optional[Dict[str, List[np.ndarray]]] = None,
     ) -> Tuple[Dict[str, np.ndarray], Dict[str, Any]]:
         assert self.layout is not None
         closure_blocks = self.traffic_manager.active_closure_blocks()
@@ -581,12 +592,15 @@ class WarehouseEnv:
             rob = self.robots[aid]
             order = self.task_manager.agent_orders[aid]
             goal_pos = order.current_target_pos
-            waypoints = self.layout.nav_graph.shortest_waypoints(
-                rob.pos,
-                goal_pos,
-                blocked_boxes=closure_blocks,
-                margin=rob.radius * 0.5,
-            )
+            if cached_waypoints and aid in cached_waypoints:
+                waypoints = cached_waypoints[aid]
+            else:
+                waypoints = self.layout.nav_graph.shortest_waypoints(
+                    rob.pos,
+                    goal_pos,
+                    blocked_boxes=closure_blocks,
+                    margin=rob.radius * 0.5,
+                )
             if len(waypoints) > 1:
                 d0 = float(np.linalg.norm(waypoints[0] - rob.pos))
                 seg = waypoints[1] - waypoints[0]

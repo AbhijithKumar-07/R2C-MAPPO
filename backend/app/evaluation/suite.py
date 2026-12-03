@@ -30,6 +30,15 @@ def mean_std_ci95(values: List[float]) -> Dict[str, float]:
     return {"mean": round(mean, 4), "std": round(std, 4), "ci95": round(ci95, 4)}
 
 
+def optional_mean_std_ci95(values: List[Optional[float]]) -> Dict[str, Any]:
+    """Aggregates an optional metric (like PDR) over only the episodes where it is defined."""
+    valid = [float(v) for v in values if v is not None]
+    if not valid:
+        return {"mean": None, "std": None, "ci95": None, "defined_episodes": 0}
+    st = mean_std_ci95(valid)
+    return {**st, "defined_episodes": len(valid)}
+
+
 def evaluate_policy_episodes(
     policy: Optional[R2CMAPPOPolicy],
     warehouse_config: WarehouseConfig,
@@ -59,7 +68,14 @@ def evaluate_policy_episodes(
     ep_deliv_msgs: List[float] = []
     ep_att_bytes: List[float] = []
     ep_deliv_bytes: List[float] = []
-    ep_pdr: List[float] = []
+    ep_drop_chan: List[float] = []
+    ep_drop_queue: List[float] = []
+    ep_drop_range: List[float] = []
+    ep_expired: List[float] = []
+    ep_in_queue: List[float] = []
+    ep_bw_deferred: List[float] = []
+    ep_stale_uses: List[float] = []
+    ep_pdr: List[Optional[float]] = []
     ep_latency_ms: List[float] = []
     ep_aoi_ms: List[float] = []
     ep_pred_err: List[float] = []
@@ -179,7 +195,14 @@ def evaluate_policy_episodes(
         ep_deliv_msgs.append(float(ch_m["delivered_messages"]))
         ep_att_bytes.append(float(ch_m["attempted_bytes"]))
         ep_deliv_bytes.append(float(ch_m["delivered_bytes"]))
-        ep_pdr.append(float(ch_m["packet_delivery_ratio"]))
+        ep_drop_chan.append(float(ch_m["dropped_channel_messages"]))
+        ep_drop_queue.append(float(ch_m["dropped_queue_messages"]))
+        ep_drop_range.append(float(ch_m["dropped_range_messages"]))
+        ep_expired.append(float(ch_m["expired_messages"]))
+        ep_in_queue.append(float(ch_m.get("in_queue_messages", 0)))
+        ep_bw_deferred.append(float(ch_m.get("bandwidth_deferred_events", 0)))
+        ep_stale_uses.append(float(ch_m["stale_uses"]))
+        ep_pdr.append(ch_m["packet_delivery_ratio"])
         ep_latency_ms.append(float(ch_m["mean_latency_ms"]))
         ep_aoi_ms.append(float(ch_m["mean_aoi_ms"]))
         ep_pred_err.append(float(ch_m["mean_prediction_error"]))
@@ -204,7 +227,14 @@ def evaluate_policy_episodes(
         "delivered_messages_stats": mean_std_ci95(ep_deliv_msgs),
         "attempted_bytes_stats": mean_std_ci95(ep_att_bytes),
         "delivered_bytes_stats": mean_std_ci95(ep_deliv_bytes),
-        "pdr_stats": mean_std_ci95(ep_pdr),
+        "dropped_channel_stats": mean_std_ci95(ep_drop_chan),
+        "dropped_queue_stats": mean_std_ci95(ep_drop_queue),
+        "dropped_range_stats": mean_std_ci95(ep_drop_range),
+        "expired_messages_stats": mean_std_ci95(ep_expired),
+        "in_queue_messages_stats": mean_std_ci95(ep_in_queue),
+        "bandwidth_deferred_stats": mean_std_ci95(ep_bw_deferred),
+        "stale_uses_stats": mean_std_ci95(ep_stale_uses),
+        "pdr_stats": optional_mean_std_ci95(ep_pdr),
         "latency_ms_stats": mean_std_ci95(ep_latency_ms),
         "aoi_ms_stats": mean_std_ci95(ep_aoi_ms),
         "prediction_error_stats": mean_std_ci95(ep_pred_err),

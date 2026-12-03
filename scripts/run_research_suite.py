@@ -26,7 +26,12 @@ from backend.app.db.database import SessionLocal, init_db
 from backend.app.db.models import EvaluationResult, Experiment, ModelCheckpoint, TrainingMetric
 from backend.app.envs.layout_generator import TEST_LAYOUT_SEEDS
 from backend.app.envs.warehouse_env import WarehouseConfig, WarehouseRewardConfig
-from backend.app.evaluation.suite import build_robustness_suite, evaluate_policy_episodes, mean_std_ci95
+from backend.app.evaluation.suite import (
+    build_robustness_suite,
+    evaluate_policy_episodes,
+    mean_std_ci95,
+    optional_mean_std_ci95,
+)
 from backend.app.rl.baselines.heuristic_planner import HeuristicAStarPlanner
 from backend.app.rl.r2c.r2c_mappo import R2CMAPPOPolicy
 from backend.app.rl.trainers.r2c_trainer import HeadlessMARLTrainer, TrainRunConfig
@@ -55,8 +60,14 @@ def persist_run_to_db(
     init_db()
     db = SessionLocal()
     try:
+        exp_name = f"{label} (seed={seed})"
+        existing = db.query(Experiment).filter(Experiment.name == exp_name).all()
+        for old_exp in existing:
+            db.delete(old_exp)
+        db.commit()
+
         exp = Experiment(
-            name=f"{label} (seed={seed})",
+            name=exp_name,
             description=f"Procedural {cfg.warehouse.layout_preset} warehouse | channel={cfg.channel.channel_mode}",
             algorithm_name=algorithm,
             environment_name=f"procedural_warehouse_{cfg.warehouse.layout_preset}",
@@ -72,6 +83,7 @@ def persist_run_to_db(
         db.refresh(exp)
 
         for row in train_res["history"]:
+            pdr_val = row.get("mean_pdr")
             db.add(
                 TrainingMetric(
                     experiment_id=exp.id,
@@ -83,7 +95,7 @@ def persist_run_to_db(
                     entropy=float(row["entropy"]),
                     mean_reward=float(row["mean_return"]),
                     comm_frequency=float(row["mean_attempted_msgs"]),
-                    comm_reduction_pct=round(float(row["mean_pdr"] * 100.0), 2),
+                    comm_reduction_pct=round(float(pdr_val * 100.0), 2) if pdr_val is not None else None,
                 )
             )
 
@@ -123,9 +135,18 @@ def main() -> None:
     p.add_argument("--eval-episodes", type=int, default=10)
     p.add_argument("--max-steps", type=int, default=100)
     p.add_argument("--output-dir", type=str, default="artifacts/research_suite")
+    p.add_argument("--algorithms", nargs="*", default=None, help="Optional subset of algorithm IDs")
+    p.add_argument("--device", type=str, default="auto")
+    p.add_argument("--skip-existing", action="store_true", help="Reuse completed runs matching target steps")
     p.add_argument("--sync-db", action="store_true")
     p.add_argument("--eval-only", action="store_true", help="Reuse existing checkpoints in output-dir/runs/")
     args = p.parse_args()
+
+    selected_algos = (
+        [(lbl, alg) for lbl, alg in CORE_ALGORITHMS if alg in set(args.algorithms)]
+        if args.algorithms
+        else list(CORE_ALGORITHMS)
+    )
 
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -163,35 +184,51 @@ def main() -> None:
     learning_curves: Dict[str, List[List[Dict[str, Any]]]] = {}
 
     print("=== STAGE 1: MULTI-SEED TRAINING ===")
-    for label, alg in CORE_ALGORITHMS:
+    for label, alg in selected_algos:
         trained_ckpts[alg] = []
         learning_curves[alg] = []
         for seed in args.seeds:
             run_dir = out_dir / "runs" / alg / f"seed_{seed}"
             ckpt = run_dir / "checkpoints" / "best_val.pt"
             hist_file = run_dir / "train_history.json"
-            if args.eval_only and ckpt.exists() and hist_file.exists():
-                trained_ckpts[alg].append(ckpt)
-                learning_curves[alg].append(json.loads(hist_file.read_text()))
-                print(f"Loaded existing {label:22s} | seed={seed} -> {ckpt}")
-                continue
-
             rcfg = TrainRunConfig(
                 experiment_name=f"{alg}_s{seed}",
                 algorithm=alg,
                 seed=seed,
                 total_env_steps=args.steps,
                 num_envs=args.num_envs,
-                rollout_steps=64,
-                eval_interval_updates=16,
+                rollout_steps=128,
+                eval_interval_updates=8,
                 eval_episodes=4,
-                checkpoint_interval_updates=16,
+                checkpoint_interval_updates=8,
                 output_dir=str(run_dir),
                 warehouse=train_wh,
                 reward=rw_cfg,
                 channel=train_channel,
             )
-            trainer = HeadlessMARLTrainer(rcfg)
+            if (args.eval_only or args.skip_existing) and ckpt.exists() and hist_file.exists():
+                hist_loaded = json.loads(hist_file.read_text())
+                if args.eval_only or (hist_loaded and hist_loaded[-1].get("env_steps", 0) >= args.steps):
+                    trained_ckpts[alg].append(ckpt)
+                    learning_curves[alg].append(hist_loaded)
+                    if args.sync_db:
+                        pol = R2CMAPPOPolicy.load_checkpoint(ckpt, load_optimizers=False)
+                        ev_default = evaluate_policy_episodes(
+                            pol, test_wh, rw_cfg, train_channel, seeds=test_seeds[:5], deterministic=True
+                        )
+                        best_val = max((float(h["val_return"]) for h in hist_loaded if "val_return" in h), default=float(ev_default["mean_return"]))
+                        tr_loaded = {
+                            "best_checkpoint": str(ckpt),
+                            "best_val_return": best_val,
+                            "total_env_steps": int(hist_loaded[-1].get("env_steps", args.steps)) if hist_loaded else args.steps,
+                            "wall_time_s": float(hist_loaded[-1].get("elapsed_s", 0.0)) if hist_loaded else 0.0,
+                            "history": hist_loaded,
+                        }
+                        persist_run_to_db(label, alg, seed, tr_loaded, ev_default, rcfg)
+                    print(f"Loaded existing {label:22s} | seed={seed} -> {ckpt}")
+                    continue
+
+            trainer = HeadlessMARLTrainer(rcfg, device=args.device)
             tr = trainer.train()
             ckpt = Path(tr["best_checkpoint"])
             trained_ckpts[alg].append(ckpt)
@@ -235,6 +272,9 @@ def main() -> None:
                 "coll_rate_1k": res_h["collision_rate_stats"]["mean"],
                 "attempted_msgs": res_h["mean_attempted_messages"],
                 "delivered_msgs": res_h["delivered_messages_stats"]["mean"],
+                "dropped_channel_msgs": res_h["dropped_channel_stats"]["mean"],
+                "dropped_queue_msgs": res_h["dropped_queue_stats"]["mean"],
+                "expired_msgs": res_h["expired_messages_stats"]["mean"],
                 "attempted_bytes": res_h["attempted_bytes_stats"]["mean"],
                 "pdr": res_h["pdr_stats"]["mean"],
                 "latency_ms": res_h["latency_ms_stats"]["mean"],
@@ -244,11 +284,11 @@ def main() -> None:
             }
         )
 
-    for label, alg in CORE_ALGORITHMS:
+    for label, alg in selected_algos:
         per_seed_returns[alg] = {}
         for sc in robustness_scenarios:
-            rets, ords, thru, colls, crates, att_m, del_m, att_b, pdrs, lats, aois, crates_c, perrs = (
-                [], [], [], [], [], [], [], [], [], [], [], [], []
+            rets, ords, thru, colls, crates, att_m, del_m, drop_c, drop_q, exp_m, att_b, pdrs, lats, aois, crates_c, perrs = (
+                [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], []
             )
             for ckpt in trained_ckpts[alg]:
                 pol = R2CMAPPOPolicy.load_checkpoint(ckpt, load_optimizers=False)
@@ -262,6 +302,9 @@ def main() -> None:
                 crates.append(ev["collision_rate_stats"]["mean"])
                 att_m.append(ev["mean_attempted_messages"])
                 del_m.append(ev["delivered_messages_stats"]["mean"])
+                drop_c.append(ev["dropped_channel_stats"]["mean"])
+                drop_q.append(ev["dropped_queue_stats"]["mean"])
+                exp_m.append(ev["expired_messages_stats"]["mean"])
                 att_b.append(ev["attempted_bytes_stats"]["mean"])
                 pdrs.append(ev["pdr_stats"]["mean"])
                 lats.append(ev["latency_ms_stats"]["mean"])
@@ -271,12 +314,13 @@ def main() -> None:
 
             per_seed_returns[alg][sc["name"]] = rets
             r_st = mean_std_ci95(rets)
+            p_st = optional_mean_std_ci95(pdrs)
             comparison_rows.append(
                 {
                     "model": label,
                     "algorithm": alg,
                     "scenario": sc["name"],
-                    "seeds": len(args.seeds),
+                    "seeds": len(trained_ckpts[alg]),
                     "return_mean": r_st["mean"],
                     "return_std": r_st["std"],
                     "return_ci95": r_st["ci95"],
@@ -286,22 +330,26 @@ def main() -> None:
                     "coll_rate_1k": mean_std_ci95(crates)["mean"],
                     "attempted_msgs": mean_std_ci95(att_m)["mean"],
                     "delivered_msgs": mean_std_ci95(del_m)["mean"],
+                    "dropped_channel_msgs": mean_std_ci95(drop_c)["mean"],
+                    "dropped_queue_msgs": mean_std_ci95(drop_q)["mean"],
+                    "expired_msgs": mean_std_ci95(exp_m)["mean"],
                     "attempted_bytes": mean_std_ci95(att_b)["mean"],
-                    "pdr": mean_std_ci95(pdrs)["mean"],
+                    "pdr": p_st["mean"],
                     "latency_ms": mean_std_ci95(lats)["mean"],
                     "aoi_ms": mean_std_ci95(aois)["mean"],
                     "comm_rate": mean_std_ci95(crates_c)["mean"],
                     "pred_error": mean_std_ci95(perrs)["mean"],
                 }
             )
-            print(f"Eval {label:22s} | {sc['name']:16s} | ret={r_st['mean']:6.2f}±{r_st['ci95']:.2f} | ord={mean_std_ci95(ords)['mean']:.2f} | msgs={mean_std_ci95(att_m)['mean']:.1f} | pdr={mean_std_ci95(pdrs)['mean']:.3f}")
+            pdr_str = f"{p_st['mean']:.3f}" if p_st["mean"] is not None else "N/A"
+            print(f"Eval {label:22s} | {sc['name']:16s} | ret={r_st['mean']:6.2f}±{r_st['ci95']:.2f} | ord={mean_std_ci95(ords)['mean']:.2f} | msgs={mean_std_ci95(att_m)['mean']:.1f} | pdr={pdr_str}")
 
     # Paired t-tests: R2C-MAPPO vs Dense MAPPO and MAPPO on key scenarios
     stat_tests: List[Dict[str, Any]] = []
     if "r2c_mappo" in per_seed_returns:
         for sc_name in ("ideal", "loss_20pct", "delay_100ms", "burst_ge", "combined_stress"):
             r2c_vals = per_seed_returns["r2c_mappo"].get(sc_name, [])
-            for base_alg in ("mappo", "dense_mappo", "ic3net_mappo", "tarmac_mappo"):
+            for base_alg in ("ippo", "mappo", "dense_mappo", "ic3net_mappo", "tarmac_mappo", "tgn_apc_mappo", "ma_dyrolt_mappo"):
                 base_vals = per_seed_returns.get(base_alg, {}).get(sc_name, [])
                 if len(r2c_vals) >= 2 and len(r2c_vals) == len(base_vals):
                     t_stat, p_val = stats.ttest_rel(r2c_vals, base_vals)
@@ -318,10 +366,22 @@ def main() -> None:
                         }
                     )
 
-    # Fleet & Unseen Preset Generalization for R2C-MAPPO vs MAPPO & Dense MAPPO
+    # Fleet & Unseen Preset Generalization for trained models available
     gen_rows: List[Dict[str, Any]] = []
+    gen_candidates = [
+        (l, a)
+        for l, a in (
+            ("IPPO", "ippo"),
+            ("MAPPO (No Comm)", "mappo"),
+            ("Dense MAPPO", "dense_mappo"),
+            ("IC3Net-Style MAPPO", "ic3net_mappo"),
+            ("TarMAC-Style MAPPO", "tarmac_mappo"),
+            ("R2C-MAPPO (Ours)", "r2c_mappo"),
+        )
+        if a in trained_ckpts
+    ]
     for preset in ("small", "medium", "large", "bottleneck"):
-        for n_ag in (2, 4, 6):
+        for n_ag in (2, 4, 6, 8):
             g_wh = WarehouseConfig(
                 num_agents=n_ag,
                 max_agents=8,
@@ -329,7 +389,7 @@ def main() -> None:
                 seed_pool=TEST_LAYOUT_SEEDS[:200],
                 max_steps=args.max_steps,
             )
-            for label, alg in (("MAPPO (No Comm)", "mappo"), ("Dense MAPPO", "dense_mappo"), ("R2C-MAPPO (Ours)", "r2c_mappo")):
+            for label, alg in gen_candidates:
                 rets, ords, colls, msgs = [], [], [], []
                 for ckpt in trained_ckpts[alg]:
                     pol = R2CMAPPOPolicy.load_checkpoint(ckpt, load_optimizers=False)
