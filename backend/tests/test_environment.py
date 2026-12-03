@@ -223,3 +223,40 @@ def test_render_frame_structure():
         assert 0.0 <= target["position"]["x"] <= 1.0
         assert 0.0 <= target["position"]["y"] <= 1.0
         assert "is_covered" in target
+
+
+def test_lidar_wall_detection():
+    config = WorldConfig(num_agents=1, num_obstacles=0, num_dynamic_obstacles=0, lidar_num_rays=8, lidar_range=0.4)
+    world = CooperativeWorld2D(config)
+    world.reset(seed=42)
+
+    agent = world.agents["agent_0"]
+    agent.pos = np.array([0.85, 0.0], dtype=np.float32)
+    agent.heading = 0.0
+
+    lidar = world.compute_lidar(agent)
+    assert lidar.shape == (8,)
+    assert lidar[0] == pytest.approx(0.15 / 0.4, abs=1e-4)
+    assert lidar[4] == pytest.approx(1.0, abs=1e-4)  # Opposite direction (-x) is clear
+
+
+def test_lidar_obstacle_and_agent_detection():
+    config = WorldConfig(
+        num_agents=2, num_obstacles=1, num_dynamic_obstacles=0,
+        obstacle_radius=0.05, agent_radius=0.04, lidar_num_rays=8, lidar_range=0.4
+    )
+    world = CooperativeWorld2D(config)
+    world.reset(seed=42)
+
+    a0 = world.agents["agent_0"]
+    a1 = world.agents["agent_1"]
+    a0.pos = np.array([0.0, 0.0], dtype=np.float32)
+    a0.heading = 0.0
+    a1.pos = np.array([0.0, 0.24], dtype=np.float32)
+    world.obstacles[0].pos = np.array([0.20, 0.0], dtype=np.float32)
+
+    lidar = world.compute_lidar(a0)
+    assert lidar[0] == pytest.approx((0.20 - 0.05) / 0.4, abs=1e-4)  # Ray 0 (+x) hits obstacle
+    assert lidar[2] == pytest.approx((0.24 - 0.04) / 0.4, abs=1e-4)  # Ray 2 (+y) hits agent_1
+    assert lidar[4] == pytest.approx(1.0, abs=1e-4)                  # Ray 4 (-x) is clear
+

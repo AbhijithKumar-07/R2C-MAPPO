@@ -1,7 +1,6 @@
 """
-PettingZoo ParallelEnv wrapper and visualization serialization for CooperativeWorld2D.
+PettingZoo ParallelEnv wrappers and vectorized headless runners.
 Conforms strictly to the Farama PettingZoo ParallelEnv specification.
-Provides rich frame rendering payloads for PixiJS high-performance visualization.
 """
 
 from typing import Dict, List, Optional, Tuple, Any
@@ -11,6 +10,7 @@ from gymnasium import spaces
 from pettingzoo import ParallelEnv
 
 from backend.app.envs.cooperative_world import CooperativeWorld2D, WorldConfig, RewardConfig
+from backend.app.envs.warehouse_env import WarehouseEnv, WarehouseConfig, WarehouseRewardConfig
 
 
 class CooperativeWorldParallelEnv(ParallelEnv):
@@ -129,6 +129,7 @@ class CooperativeWorldParallelEnv(ParallelEnv):
                 "velocity": [float(agent.vel[0]), float(agent.vel[1])],
                 "heading": float(agent.heading),
                 "speed": float(np.linalg.norm(agent.vel)),
+                "lidar": w.compute_lidar(agent).tolist(),
                 "battery": battery_val,
                 "assigned_target": int(agent.assigned_target),
                 "cargo_loaded": bool(agent.assigned_target % 2 == 1),
@@ -252,3 +253,168 @@ class CooperativeWorldParallelEnv(ParallelEnv):
 
     def close(self):
         pass
+
+
+class WarehouseParallelEnv(ParallelEnv):
+    """
+    PettingZoo ParallelEnv wrapper for the procedural, dynamic headless WarehouseEnv.
+    Supports variable active robot counts up to `max_agents` with shared observation/action contracts.
+    """
+
+    metadata = {
+        "render_modes": ["json"],
+        "name": "procedural_warehouse_v2",
+    }
+
+    def __init__(
+        self,
+        config: Optional[WarehouseConfig] = None,
+        reward_config: Optional[WarehouseRewardConfig] = None,
+        render_mode: Optional[str] = None,
+    ):
+        super().__init__()
+        self.raw_env = WarehouseEnv(config=config, reward_config=reward_config)
+        self.render_mode = render_mode
+        self.possible_agents = list(self.raw_env.possible_agents)
+        self.agents = list(self.possible_agents)
+
+        obs_dim = self.raw_env.observation_dim
+        self.observation_spaces: Dict[str, gym.Space] = {
+            aid: spaces.Box(low=-np.inf, high=np.inf, shape=(obs_dim,), dtype=np.float32)
+            for aid in self.possible_agents
+        }
+        if self.raw_env.config.continuous_actions:
+            self.action_spaces: Dict[str, gym.Space] = {
+                aid: spaces.Box(low=-1.0, high=1.0, shape=(2,), dtype=np.float32)
+                for aid in self.possible_agents
+            }
+        else:
+            self.action_spaces: Dict[str, gym.Space] = {
+                aid: spaces.Discrete(len(self.raw_env.discrete_action_vectors))
+                for aid in self.possible_agents
+            }
+
+    def observation_space(self, agent: str) -> gym.Space:
+        return self.observation_spaces[agent]
+
+    def action_space(self, agent: str) -> gym.Space:
+        return self.action_spaces[agent]
+
+    def reset(
+        self,
+        seed: Optional[int] = None,
+        options: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[Dict[str, np.ndarray], Dict[str, Dict[str, Any]]]:
+        obs, infos = self.raw_env.reset(seed=seed, options=options)
+        self.agents = list(self.raw_env.active_agent_ids)
+        return obs, infos
+
+    def step(
+        self,
+        actions: Dict[str, Any],
+        comm_decisions: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[
+        Dict[str, np.ndarray],
+        Dict[str, float],
+        Dict[str, bool],
+        Dict[str, bool],
+        Dict[str, Dict[str, Any]],
+    ]:
+        obs, rewards, terms, truncs, infos = self.raw_env.step(actions=actions, comm_decisions=comm_decisions)
+        if any(terms.values()) or any(truncs.values()):
+            self.agents = []
+        return obs, rewards, terms, truncs, infos
+
+    def state(self) -> np.ndarray:
+        return self.raw_env.get_global_state()
+
+    def agent_mask(self) -> np.ndarray:
+        return self.raw_env.get_agent_mask()
+
+    def close(self) -> None:
+        pass
+
+
+class VectorizedWarehouseEnv:
+    """
+    Synchronous multi-environment headless runner for fast MARL rollout collection.
+    Pads observations/actions/rewards/masks to `max_agents` so variable fleet sizes
+    can be batched cleanly across parallel environments.
+    """
+
+    def __init__(
+        self,
+        num_envs: int = 4,
+        config: Optional[WarehouseConfig] = None,
+        reward_config: Optional[WarehouseRewardConfig] = None,
+    ):
+        self.num_envs = max(int(num_envs), 1)
+        self.base_config = config or WarehouseConfig()
+        self.reward_config = reward_config or WarehouseRewardConfig()
+        self.envs = [WarehouseEnv(config=self.base_config, reward_config=self.reward_config) for _ in range(self.num_envs)]
+        self.max_agents = self.base_config.max_agents
+        self.obs_dim = self.envs[0].observation_dim
+        self.state_dim = self.envs[0].state_dim
+        self.continuous = self.base_config.continuous_actions
+
+    def reset(self, base_seed: int = 42) -> Tuple[np.ndarray, np.ndarray, np.ndarray, List[Dict[str, Any]]]:
+        obs_batch = np.zeros((self.num_envs, self.max_agents, self.obs_dim), dtype=np.float32)
+        state_batch = np.zeros((self.num_envs, self.state_dim), dtype=np.float32)
+        mask_batch = np.zeros((self.num_envs, self.max_agents), dtype=np.float32)
+        infos_list: List[Dict[str, Any]] = []
+
+        for e_idx, env in enumerate(self.envs):
+            obs_dict, info_dict = env.reset(seed=base_seed + e_idx * 97)
+            mask = env.get_agent_mask()
+            mask_batch[e_idx] = mask
+            state_batch[e_idx] = env.get_global_state()
+            for aid, o in obs_dict.items():
+                slot = env.robots[aid].slot_idx
+                obs_batch[e_idx, slot] = o
+            infos_list.append(info_dict)
+
+        return obs_batch, state_batch, mask_batch, infos_list
+
+    def step(
+        self,
+        actions_batch: np.ndarray,
+        comm_decisions_list: Optional[List[Dict[str, Any]]] = None,
+        auto_reset: bool = True,
+        reset_seed_base: int = 10000,
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, List[Dict[str, Any]]]:
+        obs_batch = np.zeros((self.num_envs, self.max_agents, self.obs_dim), dtype=np.float32)
+        state_batch = np.zeros((self.num_envs, self.state_dim), dtype=np.float32)
+        rewards_batch = np.zeros((self.num_envs, self.max_agents), dtype=np.float32)
+        dones_batch = np.zeros((self.num_envs, self.max_agents), dtype=np.float32)
+        masks_batch = np.zeros((self.num_envs, self.max_agents), dtype=np.float32)
+        infos_list: List[Dict[str, Any]] = []
+
+        for e_idx, env in enumerate(self.envs):
+            act_dict = {}
+            for aid in env.active_agent_ids:
+                slot = env.robots[aid].slot_idx
+                act_dict[aid] = actions_batch[e_idx, slot]
+            c_dec = comm_decisions_list[e_idx] if comm_decisions_list is not None else None
+            obs_d, rew_d, term_d, trunc_d, info_d = env.step(act_dict, c_dec)
+
+            done_env = any(term_d.values()) or any(trunc_d.values())
+            for aid in env.active_agent_ids:
+                slot = env.robots[aid].slot_idx
+                rewards_batch[e_idx, slot] = rew_d[aid]
+                dones_batch[e_idx, slot] = 1.0 if (term_d[aid] or trunc_d[aid]) else 0.0
+
+            if done_env and auto_reset:
+                info_d["_episode_metrics"] = env.get_episode_metrics()
+                info_d["_terminal_obs"] = obs_d
+                info_d["_terminal_state"] = env.get_global_state()
+                obs_d, reset_info = env.reset(seed=reset_seed_base + env.episode_idx * 131 + e_idx)
+                info_d["_reset_infos"] = reset_info
+
+            masks_batch[e_idx] = env.get_agent_mask()
+            state_batch[e_idx] = env.get_global_state()
+            for aid, o in obs_d.items():
+                slot = env.robots[aid].slot_idx
+                obs_batch[e_idx, slot] = o
+            infos_list.append(info_d)
+
+        return obs_batch, state_batch, rewards_batch, dones_batch, masks_batch, infos_list

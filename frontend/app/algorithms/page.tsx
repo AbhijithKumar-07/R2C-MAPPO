@@ -3,17 +3,29 @@
 import { useEffect, useState } from "react";
 import { fetchAlgorithms } from "@/services/api";
 import { AlgorithmMeta } from "@/types";
-import { Cpu, CheckCircle2, Sparkles, Zap, Shield, Network, Brain } from "lucide-react";
+import { Cpu, CheckCircle2, Sparkles, Zap, Shield, Network, Brain, Radio } from "lucide-react";
 
 const ALGO_ICONS: Record<string, React.ElementType> = {
+  r2c_mappo: Brain,
   comm_mappo: Brain,
   mappo: Network,
+  dense_mappo: Network,
+  ic3net_mappo: Radio,
+  tarmac_mappo: Sparkles,
+  tgn_apc_mappo: Shield,
+  ma_dyrolt_mappo: Cpu,
   ippo: Cpu,
   qmix: Shield,
   random: Zap,
 };
 
 const ALGO_FEATURES: Record<string, Array<{ text: string; color: string }>> = {
+  r2c_mappo: [
+    { text: "Component 1: GRU temporal encoder + TTC/conflict interaction-risk estimator", color: "#2563eb" },
+    { text: "Component 2: Risk/novelty/AoI-conditioned Bernoulli event trigger", color: "#7c3aed" },
+    { text: "Component 3: Causal reliability-aware adaptive Top-K recipient routing (0..K_max)", color: "#059669" },
+    { text: "Component 4 & 5: Gilbert-Elliott stochastic channel + AoI CV stale-state predictor", color: "#d97706" },
+  ],
   comm_mappo: [
     { text: "Adaptive Gating: Transmits only on trajectory conflict flags", color: "#2563eb" },
     { text: "Selective Routing: Scaled dot-product key-query attention (Top-1)", color: "#7c3aed" },

@@ -1,0 +1,50 @@
+{
+  "experiment_name": "r2c_mappo_medium_ge",
+  "algorithm": "r2c_mappo",
+  "seed": 1234,
+  "total_env_steps": 100000,
+  "num_envs": 8,
+  "rollout_steps": 64,
+  "eval_interval_updates": 10,
+  "eval_episodes": 8,
+  "checkpoint_interval_updates": 20,
+  "output_dir": "artifacts/runs/r2c_mappo_medium_ge",
+  "warehouse": {
+    "num_agents": 4,
+    "max_agents": 8,
+    "active_robot_counts": [2, 4, 6],
+    "layout_mode": "procedural",
+    "layout_preset": "medium",
+    "vary_layout_each_episode": true,
+    "max_steps": 160,
+    "lidar_num_rays": 8,
+    "num_forklifts": 2,
+    "enable_closures": true
+  },
+  "reward": {
+    "progress_weight": 1.5,
+    "pickup_reward": 2.0,
+    "delivery_reward": 6.0,
+    "on_time_bonus": 1.5,
+    "collision_penalty": 1.5,
+    "near_miss_penalty": 0.08,
+    "step_cost": 0.01,
+    "idle_penalty": 0.02,
+    "comm_msg_cost": 0.01,
+    "comm_byte_cost": 0.0001
+  },
+  "channel": {
+    "channel_mode": "gilbert_elliott",
+    "packet_drop_prob": 0.05,
+    "ge_p_good_to_bad": 0.05,
+    "ge_p_bad_to_good": 0.30,
+    "ge_drop_good": 0.02,
+    "ge_drop_bad": 0.60,
+    "delay_ms_choices": [0.0, 50.0, 100.0],
+    "step_duration_ms": 50.0,
+    "bandwidth_bytes_per_step": 1024,
+    "queue_capacity_packets": 32,
+    "message_ttl_steps": 10,
+    "comm_range": 10.0
+  }
+}

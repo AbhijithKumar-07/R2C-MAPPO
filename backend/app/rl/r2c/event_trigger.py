@@ -1,0 +1,150 @@
+"""
+R2C-MAPPO Component 2: Risk- and Information-Aware Event Trigger.
+Learns a Bernoulli transmission trigger conditioned on temporal state z_i^t,
+estimated interaction risk, observation novelty, neighbor AoI/uncertainty,
+and local link reliability, with optional cooldown constraints.
+"""
+
+from __future__ import annotations
+
+from typing import Tuple
+import torch
+import torch.nn as nn
+from torch.distributions import Bernoulli
+
+from backend.app.rl.common.networks import init_weights
+
+
+class RiskInfoEventTrigger(nn.Module):
+    """
+    Bernoulli event-trigger policy head for when agent i should attempt transmission.
+    """
+
+    def __init__(
+        self,
+        hidden_dim: int = 64,
+        trigger_extra_dim: int = 7,
+        init_bias: float = -0.2,
+        min_cooldown_steps: int = 0,
+        use_event_trigger: bool = True,
+    ):
+        super().__init__()
+        self.hidden_dim = hidden_dim
+        self.trigger_extra_dim = trigger_extra_dim
+        self.min_cooldown_steps = max(int(min_cooldown_steps), 0)
+        self.use_event_trigger = use_event_trigger
+
+        self.net = nn.Sequential(
+            nn.Linear(hidden_dim + trigger_extra_dim, 32),
+            nn.LayerNorm(32),
+            nn.Tanh(),
+            nn.Linear(32, 1),
+        )
+        self.apply(init_weights)
+        last = self.net[-1]
+        if isinstance(last, nn.Linear):
+            nn.init.constant_(last.bias.data, init_bias)
+
+    def build_input(
+        self,
+        latent: torch.Tensor,
+        risk_score: torch.Tensor,
+        risk_uncertainty: torch.Tensor,
+        delta_obs: torch.Tensor,
+        mean_aoi_norm: torch.Tensor,
+        mean_uncertainty: torch.Tensor,
+        mean_link_rel: torch.Tensor,
+        cooldown_ready: torch.Tensor,
+    ) -> torch.Tensor:
+        novelty = torch.clamp(delta_obs, 0.0, 5.0) / 5.0
+        extra = torch.cat(
+            [
+                risk_score,
+                risk_uncertainty,
+                novelty,
+                mean_aoi_norm,
+                mean_uncertainty,
+                mean_link_rel,
+                cooldown_ready,
+            ],
+            dim=-1,
+        )
+        return torch.cat([latent, extra], dim=-1)
+
+    def forward(
+        self,
+        latent: torch.Tensor,
+        risk_score: torch.Tensor,
+        risk_uncertainty: torch.Tensor,
+        delta_obs: torch.Tensor,
+        mean_aoi_norm: torch.Tensor,
+        mean_uncertainty: torch.Tensor,
+        mean_link_rel: torch.Tensor,
+        cooldown_ready: torch.Tensor,
+        deterministic: bool = False,
+        eval_threshold: float = 0.5,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """
+        Returns:
+            decisions: (B, 1) float {0.0, 1.0}
+            probs: (B, 1)
+            log_probs: (B, 1)
+            entropy: (B, 1)
+        """
+        B = latent.shape[0]
+        if not self.use_event_trigger:
+            ones = torch.ones(B, 1, dtype=torch.float32, device=latent.device)
+            zeros = torch.zeros(B, 1, dtype=torch.float32, device=latent.device)
+            return ones, ones, zeros, zeros
+
+        inp = self.build_input(
+            latent, risk_score, risk_uncertainty, delta_obs,
+            mean_aoi_norm, mean_uncertainty, mean_link_rel, cooldown_ready,
+        )
+        logits = self.net(inp)
+        probs = torch.clamp(torch.sigmoid(logits), 1e-4, 1.0 - 1e-4)
+        dist = Bernoulli(probs=probs)
+
+        if deterministic:
+            decisions = (probs >= eval_threshold).float()
+        else:
+            decisions = dist.sample()
+
+        # Cooldown constraint overrides decision to 0 and zeroes policy log-prob
+        if self.min_cooldown_steps > 0:
+            decisions = decisions * cooldown_ready
+            log_probs = dist.log_prob(decisions) * cooldown_ready
+            entropy = dist.entropy() * cooldown_ready
+        else:
+            log_probs = dist.log_prob(decisions)
+            entropy = dist.entropy()
+
+        return decisions, probs, log_probs, entropy
+
+    def evaluate_actions(
+        self,
+        latent: torch.Tensor,
+        risk_score: torch.Tensor,
+        risk_uncertainty: torch.Tensor,
+        delta_obs: torch.Tensor,
+        mean_aoi_norm: torch.Tensor,
+        mean_uncertainty: torch.Tensor,
+        mean_link_rel: torch.Tensor,
+        cooldown_ready: torch.Tensor,
+        decisions: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        if not self.use_event_trigger:
+            zeros = torch.zeros(latent.shape[0], dtype=torch.float32, device=latent.device)
+            return zeros, zeros
+
+        inp = self.build_input(
+            latent, risk_score, risk_uncertainty, delta_obs,
+            mean_aoi_norm, mean_uncertainty, mean_link_rel, cooldown_ready,
+        )
+        logits = self.net(inp)
+        probs = torch.clamp(torch.sigmoid(logits), 1e-4, 1.0 - 1e-4)
+        dist = Bernoulli(probs=probs)
+        dec_col = decisions.unsqueeze(-1) if decisions.dim() == 1 else decisions
+        log_probs = (dist.log_prob(dec_col) * cooldown_ready).squeeze(-1)
+        entropy = (dist.entropy() * cooldown_ready).squeeze(-1)
+        return log_probs, entropy

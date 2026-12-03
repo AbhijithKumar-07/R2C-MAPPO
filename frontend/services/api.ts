@@ -47,15 +47,7 @@ export async function fetchAlgorithms(): Promise<AlgorithmMeta[]> {
   }
 }
 
-export async function startSimulation(params: {
-  algorithm: string;
-  num_agents?: number;
-  num_targets?: number;
-  num_obstacles?: number;
-  num_dynamic_obstacles?: number;
-  fps?: number;
-  random_seed?: number;
-}): Promise<SimulationState> {
+export async function startSimulation(params: SimulationStartRequest): Promise<SimulationState> {
   try {
     const res = await fetch(`${getApiBase()}/simulation/start`, {
       method: "POST",
@@ -72,12 +64,59 @@ export async function startSimulation(params: {
       current_step: 0,
       max_steps: 200,
       algorithm: params.algorithm,
-      num_agents: params.num_agents || 3,
+      policy_mode: params.policy_mode || "heuristic",
+      num_agents: params.num_agents || 4,
       total_collisions: 0,
       total_messages: 0,
       total_bytes: 0,
       all_targets_covered: false,
     };
+  }
+}
+
+export async function fetchCheckpoints(): Promise<Array<{
+  id: number | null;
+  experiment_id: number | null;
+  step: number | null;
+  best_reward: number | null;
+  file_path: string;
+  label: string;
+}>> {
+  try {
+    const res = await fetch(`${getApiBase()}/simulation/checkpoints`);
+    if (!res.ok) return [];
+    return await res.json();
+  } catch {
+    return [];
+  }
+}
+
+export async function loadSimulationCheckpoint(params: {
+  checkpoint_id?: number | null;
+  checkpoint_path?: string | null;
+  algorithm?: string;
+}): Promise<any> {
+  const res = await fetch(`${getApiBase()}/simulation/load-checkpoint`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) throw new Error("Failed to load checkpoint");
+  return res.json();
+}
+
+export async function fetchResearchResults(): Promise<{
+  has_research_results: boolean;
+  has_ablation_results: boolean;
+  research: any;
+  ablation: any;
+}> {
+  try {
+    const res = await fetch(`${getApiBase()}/experiments/research-results`);
+    if (!res.ok) return { has_research_results: false, has_ablation_results: false, research: null, ablation: null };
+    return await res.json();
+  } catch {
+    return { has_research_results: false, has_ablation_results: false, research: null, ablation: null };
   }
 }
 

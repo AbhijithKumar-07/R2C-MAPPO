@@ -26,6 +26,9 @@ runs/
 logs/
 *.sqlite3
 *.db
+artifacts/runs/
+artifacts/**/checkpoints/latest.pt
+artifacts/ablation/**/checkpoints/*.pt
 
 # Environment variables
 .env

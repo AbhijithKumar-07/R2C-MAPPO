@@ -232,10 +232,19 @@ class TrainingManager:
                 episode_rewards.append(ep_team_reward)
                 self.mean_reward = float(np.mean(episode_rewards[-20:]))
 
-                # Compute GAE and run training update
+                # Compute GAE and run training update (bootstrap terminal value when truncated)
                 losses = {"actor_loss": 0.0, "critic_loss": 0.0, "gate_loss": 0.0, "entropy": 0.0}
                 if hasattr(model, "train_step") and buffer.step > 0:
-                    next_val = np.zeros(num_agents, dtype=np.float32)
+                    if hasattr(model, "select_actions") and req.algorithm in ("comm_mappo", "mappo", "ippo"):
+                        boot_state = env.state()
+                        boot_out = (
+                            model.select_actions(obs, state=boot_state)
+                            if req.algorithm in ("comm_mappo", "mappo")
+                            else model.select_actions(obs)
+                        )
+                        next_val = np.array([boot_out["values"][a] for a in env.possible_agents], dtype=np.float32)
+                    else:
+                        next_val = np.zeros(num_agents, dtype=np.float32)
                     next_done = np.zeros(num_agents, dtype=np.float32)
                     buffer.compute_gae(next_val, next_done)
                     losses = model.train_step(buffer)
@@ -299,11 +308,13 @@ class TrainingManager:
                 # Yield control to allow event loop to handle WebSockets & requests
                 await asyncio.sleep(0.01)
 
-            # Record final evaluation result
+            # Record actual empirical final evaluation metrics (no fabricated constants)
+            covered_cnt = sum(1 for t in w.targets if t.is_covered)
+            actual_success_pct = float(covered_cnt / max(len(w.targets), 1) * 100.0)
             eval_record = EvaluationResult(
                 experiment_id=experiment_id,
                 seed=req.random_seed,
-                success_rate=85.0 if self.mean_reward > 0 else 40.0,
+                success_rate=round(actual_success_pct, 2),
                 mean_return=self.mean_reward,
                 total_messages=w.total_messages,
                 total_bytes=w.total_bytes,

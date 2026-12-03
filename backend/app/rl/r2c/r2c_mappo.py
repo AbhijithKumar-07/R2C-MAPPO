@@ -1,0 +1,804 @@
+"""
+R2C-MAPPO: Reliability- and Risk-Aware Communication-Efficient Multi-Agent PPO.
+Integrates all five components under a unified CTDE MAPPO optimization loop with
+clean per-module ablation switches and fair baseline modes.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.optim as optim
+
+from backend.app.communication.channel import StochasticChannelSimulator
+from backend.app.communication.link_model import ChannelConfig
+from backend.app.communication.message_cache import AoIMessageCache
+from backend.app.rl.common.continuous_networks import (
+    CentralizedValueCritic,
+    ContinuousActor,
+    RunningMeanStd,
+)
+from backend.app.rl.common.masked_buffer import MaskedMultiAgentRolloutBuffer
+from backend.app.rl.r2c.event_trigger import RiskInfoEventTrigger
+from backend.app.rl.r2c.recipient_router import ReliabilityAwareAdaptiveRouter
+from backend.app.rl.r2c.risk_estimator import InteractionRiskEstimator
+from backend.app.rl.r2c.stale_state_estimator import (
+    R2CMessageEncoder,
+    StaleStateContextProjector,
+)
+from backend.app.rl.r2c.temporal_encoder import TemporalContextEncoder
+
+
+@dataclass
+class R2CConfig:
+    """Unified configuration & ablation flags for R2C-MAPPO and continuous MARL baselines."""
+    algorithm_name: str = "r2c_mappo"
+    obs_dim: int = 47
+    state_dim: int = 90
+    action_dim: int = 2
+    max_agents: int = 8
+    hidden_dim: int = 64
+    message_dim: int = 12
+    comm_context_dim: int = 16
+    max_recipients: int = 3
+
+    # Mode / Baseline switches
+    centralized_critic: bool = True   # False -> IPPO
+    enable_comm: bool = True          # False -> MAPPO / IPPO without comm
+    broadcast_mode: bool = False      # True -> Dense MAPPO / IC3Net broadcast
+
+    # Five R2C-MAPPO component ablation flags
+    use_temporal_gru: bool = True
+    use_risk_estimator: bool = True
+    use_event_trigger: bool = True
+    use_adaptive_topk: bool = True
+    use_link_reliability: bool = True
+    use_message_cache: bool = True
+    use_aoi_features: bool = True
+    use_stale_prediction: bool = True
+
+    fixed_k: int = 1
+    min_cooldown_steps: int = 0
+    cache_max_age_steps: int = 10
+    step_duration_ms: float = 50.0
+    comm_range: float = 10.0
+
+    # PPO & optimization hyperparameters
+    lr_actor: float = 3e-4
+    lr_critic: float = 5e-4
+    lr_comm: float = 3e-4
+    gamma: float = 0.99
+    gae_lambda: float = 0.95
+    clip_param: float = 0.2
+    value_loss_coef: float = 0.5
+    entropy_coef: float = 0.01
+    comm_entropy_coef: float = 0.005
+    lambda_risk_aux: float = 0.10
+    lambda_msg: float = 0.01
+    lambda_byte: float = 0.0001
+    max_grad_norm: float = 0.5
+    ppo_epochs: int = 4
+    batch_size: int = 128
+    normalize_obs: bool = True
+
+    @classmethod
+    def preset(cls, algorithm: str, obs_dim: int, state_dim: int, max_agents: int = 8) -> R2CConfig:
+        alg = algorithm.lower()
+        base = dict(obs_dim=obs_dim, state_dim=state_dim, max_agents=max_agents)
+        if alg == "ippo":
+            return cls(
+                algorithm_name="ippo",
+                centralized_critic=False,
+                enable_comm=False,
+                use_temporal_gru=False,
+                use_risk_estimator=False,
+                use_event_trigger=False,
+                use_adaptive_topk=False,
+                use_link_reliability=False,
+                use_message_cache=False,
+                use_aoi_features=False,
+                use_stale_prediction=False,
+                **base,
+            )
+        if alg in ("mappo", "mappo_no_comm"):
+            return cls(
+                algorithm_name="mappo",
+                centralized_critic=True,
+                enable_comm=False,
+                use_temporal_gru=False,
+                use_risk_estimator=False,
+                use_event_trigger=False,
+                use_adaptive_topk=False,
+                use_link_reliability=False,
+                use_message_cache=False,
+                use_aoi_features=False,
+                use_stale_prediction=False,
+                **base,
+            )
+        if alg in ("dense_mappo", "mappo_dense"):
+            return cls(
+                algorithm_name="dense_mappo",
+                centralized_critic=True,
+                enable_comm=True,
+                broadcast_mode=True,
+                use_temporal_gru=False,
+                use_risk_estimator=False,
+                use_event_trigger=False,
+                use_adaptive_topk=False,
+                use_link_reliability=False,
+                use_message_cache=False,
+                use_aoi_features=False,
+                use_stale_prediction=False,
+                **base,
+            )
+        if alg in ("ic3net_mappo", "ic3net"):
+            return cls(
+                algorithm_name="ic3net_mappo",
+                centralized_critic=True,
+                enable_comm=True,
+                broadcast_mode=True,
+                use_temporal_gru=True,
+                use_risk_estimator=False,
+                use_event_trigger=True,
+                use_adaptive_topk=False,
+                use_link_reliability=False,
+                use_message_cache=False,
+                use_aoi_features=False,
+                use_stale_prediction=False,
+                **base,
+            )
+        if alg in ("tarmac_mappo", "tarmac"):
+            return cls(
+                algorithm_name="tarmac_mappo",
+                centralized_critic=True,
+                enable_comm=True,
+                broadcast_mode=False,
+                use_temporal_gru=False,
+                use_risk_estimator=False,
+                use_event_trigger=False,
+                use_adaptive_topk=False,
+                fixed_k=1,
+                use_link_reliability=False,
+                use_message_cache=False,
+                use_aoi_features=False,
+                use_stale_prediction=False,
+                **base,
+            )
+        if alg in ("tgn_apc_mappo", "tgn_apc"):
+            return cls(
+                algorithm_name="tgn_apc_mappo",
+                centralized_critic=True,
+                enable_comm=True,
+                broadcast_mode=True,
+                use_temporal_gru=True,
+                use_risk_estimator=False,
+                use_event_trigger=False,
+                use_adaptive_topk=False,
+                use_link_reliability=False,
+                use_message_cache=True,
+                use_aoi_features=True,
+                use_stale_prediction=False,
+                **base,
+            )
+        if alg in ("ma_dyrolt_mappo", "ma_dyrolt"):
+            return cls(
+                algorithm_name="ma_dyrolt_mappo",
+                centralized_critic=True,
+                enable_comm=True,
+                broadcast_mode=False,
+                use_temporal_gru=True,
+                use_risk_estimator=True,
+                use_event_trigger=True,
+                use_adaptive_topk=False,
+                fixed_k=2,
+                use_link_reliability=False,
+                use_message_cache=False,
+                use_aoi_features=False,
+                use_stale_prediction=False,
+                **base,
+            )
+        return cls(algorithm_name=alg, **base)
+
+
+class R2CMAPPOPolicy:
+    """
+    Integrated R2C-MAPPO & Baseline Continuous-Control CTDE Learner.
+    All five components work as one cohesive policy and receiver pipeline.
+    Exogenous channel drops/delays are environment transitions, never policy actions.
+    """
+
+    def __init__(self, config: R2CConfig, device: torch.device = torch.device("cpu")):
+        self.config = config
+        self.device = device
+        self.name = config.algorithm_name
+
+        # Observation normalizer
+        self.obs_rms = RunningMeanStd((config.obs_dim,))
+
+        # Component 1: Temporal Encoder & Risk Estimator
+        self.temporal_encoder = TemporalContextEncoder(
+            obs_dim=config.obs_dim,
+            hidden_dim=config.hidden_dim,
+            use_temporal_gru=config.use_temporal_gru,
+        ).to(device)
+
+        self.risk_estimator = InteractionRiskEstimator(
+            hidden_dim=config.hidden_dim,
+            use_risk_estimator=config.use_risk_estimator,
+        ).to(device)
+
+        # Component 2: Event Trigger
+        self.event_trigger = RiskInfoEventTrigger(
+            hidden_dim=config.hidden_dim,
+            min_cooldown_steps=config.min_cooldown_steps,
+            use_event_trigger=config.use_event_trigger,
+        ).to(device)
+
+        # Component 3: Reliability-Aware Adaptive Top-K Router
+        self.router = ReliabilityAwareAdaptiveRouter(
+            hidden_dim=config.hidden_dim,
+            cand_feat_dim=6,
+            max_recipients=config.max_recipients,
+            use_adaptive_topk=config.use_adaptive_topk,
+            use_link_reliability=config.use_link_reliability,
+            fixed_k=config.fixed_k,
+            broadcast_mode=config.broadcast_mode,
+        ).to(device)
+
+        # Component 4/5: Message Encoder & Stale-State Context Projector
+        self.message_encoder = R2CMessageEncoder(
+            hidden_dim=config.hidden_dim,
+            message_dim=config.message_dim,
+        ).to(device)
+
+        self.context_projector = StaleStateContextProjector(
+            message_dim=config.message_dim,
+            context_dim=config.comm_context_dim,
+            use_aoi_features=config.use_aoi_features,
+        ).to(device)
+
+        # Movement Actor: [z_i^t, proj(comm_context_i^t)] -> continuous 2D action
+        actor_in_dim = config.hidden_dim + (config.comm_context_dim if config.enable_comm else 0)
+        self.actor = ContinuousActor(
+            input_dim=actor_in_dim,
+            action_dim=config.action_dim,
+            hidden_dim=128,
+        ).to(device)
+
+        # Critic: global state s_t (CTDE) or local obs (IPPO)
+        critic_in_dim = config.state_dim if config.centralized_critic else config.obs_dim
+        self.critic = CentralizedValueCritic(state_dim=critic_in_dim, hidden_dim=128).to(device)
+
+        # Optimizers
+        actor_params = (
+            list(self.temporal_encoder.parameters())
+            + list(self.risk_estimator.parameters())
+            + list(self.context_projector.parameters())
+            + list(self.actor.parameters())
+        )
+        comm_params = (
+            list(self.event_trigger.parameters())
+            + list(self.router.parameters())
+            + list(self.message_encoder.parameters())
+        )
+        self.actor_optimizer = optim.Adam(actor_params, lr=config.lr_actor, eps=1e-5)
+        self.comm_optimizer = optim.Adam(comm_params, lr=config.lr_comm, eps=1e-5)
+        self.critic_optimizer = optim.Adam(self.critic.parameters(), lr=config.lr_critic, eps=1e-5)
+
+        self.total_steps: int = 0
+        self.total_episodes: int = 0
+
+    @property
+    def raw_comm_context_dim(self) -> int:
+        return self.config.message_dim + 4
+
+    def set_eval_mode(self) -> None:
+        for mod in (
+            self.temporal_encoder,
+            self.risk_estimator,
+            self.event_trigger,
+            self.router,
+            self.message_encoder,
+            self.context_projector,
+            self.actor,
+            self.critic,
+        ):
+            mod.eval()
+
+    def set_train_mode(self) -> None:
+        for mod in (
+            self.temporal_encoder,
+            self.risk_estimator,
+            self.event_trigger,
+            self.router,
+            self.message_encoder,
+            self.context_projector,
+            self.actor,
+            self.critic,
+        ):
+            mod.train()
+
+    def normalize_obs(self, obs: np.ndarray, update: bool = False, active_mask: Optional[np.ndarray] = None) -> np.ndarray:
+        if not self.config.normalize_obs:
+            return obs.astype(np.float32)
+        if update and active_mask is not None:
+            flat_m = active_mask.reshape(-1) > 0.5
+            flat_o = obs.reshape(-1, self.config.obs_dim)[flat_m]
+            if flat_o.size > 0:
+                self.obs_rms.update(flat_o)
+        elif update:
+            self.obs_rms.update(obs)
+        return self.obs_rms.normalize(obs, update=False)
+
+    def step_communication_and_act(
+        self,
+        env_list: List[Any],
+        channels: List[StochasticChannelSimulator],
+        caches: List[AoIMessageCache],
+        obs_batch: np.ndarray,
+        state_batch: np.ndarray,
+        active_masks: np.ndarray,
+        hidden_states: np.ndarray,
+        prev_obs_batch: np.ndarray,
+        last_send_step: np.ndarray,
+        current_steps: List[int],
+        deterministic: bool = False,
+        update_norm: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Executes decentralized step across E environments and N_max padded slots:
+        1. Encode temporal context z_i^t and local risk R_i^t.
+        2. Query AoI message cache for current receiver context (using ONLY delivered packets so far).
+        3. Sample movement action a_i^t ~ pi_move(. | z_i^t, comm_context_i^t).
+        4. Sample event-trigger g_i^t and adaptive recipients Recipients_i^t.
+        5. Submit attempted transmissions into StochasticChannelSimulator; update caches with arrivals for next step!
+        """
+        E, N, _ = obs_batch.shape
+        norm_obs = self.normalize_obs(obs_batch, update=update_norm, active_mask=active_masks)
+        delta_obs = np.linalg.norm(obs_batch - prev_obs_batch, axis=-1, keepdims=True).astype(np.float32)
+
+        # Build decentralized receiver context & sender-side candidate features from local/cached state
+        raw_comm_ctx = np.zeros((E, N, self.raw_comm_context_dim), dtype=np.float32)
+        cand_feats = np.zeros((E, N, N, 6), dtype=np.float32)
+        cand_masks = np.zeros((E, N, N), dtype=np.float32)
+        mean_aoi_arr = np.ones((E, N, 1), dtype=np.float32)
+        mean_unc_arr = np.ones((E, N, 1), dtype=np.float32)
+        mean_rel_arr = np.ones((E, N, 1), dtype=np.float32)
+        cooldown_arr = np.ones((E, N, 1), dtype=np.float32)
+
+        for e_idx, env in enumerate(env_list):
+            aids = env.active_agent_ids
+            ch = channels[e_idx]
+            cache = caches[e_idx]
+            t_step = current_steps[e_idx]
+
+            gt_positions = {aid: env.robots[aid].pos for aid in aids} if self.config.use_message_cache else None
+
+            for aid in aids:
+                i = env.robots[aid].slot_idx
+                rob_i = env.robots[aid]
+                if self.config.min_cooldown_steps > 0:
+                    cooldown_arr[e_idx, i, 0] = 1.0 if (t_step - int(last_send_step[e_idx, i])) >= self.config.min_cooldown_steps else 0.0
+
+                if not self.config.enable_comm:
+                    continue
+
+                agg = cache.aggregate_for_receiver(
+                    receiver_id=aid,
+                    peer_ids=aids,
+                    current_step=t_step,
+                    metrics=ch.metrics,
+                    ground_truth_positions=gt_positions,
+                )
+                rels = []
+                for o_aid in aids:
+                    if o_aid == aid:
+                        continue
+                    j = env.robots[o_aid].slot_idx
+                    rob_j = env.robots[o_aid]
+
+                    # Strictly decentralized: use cached estimate if available, else local sensor within sensor_range
+                    est_j = agg["estimates"].get(o_aid)
+                    dist_true = float(np.linalg.norm(rob_j.pos - rob_i.pos))
+                    in_comm_range = dist_true <= ch.config.comm_range
+
+                    if not in_comm_range:
+                        continue
+
+                    if est_j is not None and est_j.has_data:
+                        pos_j, vel_j = est_j.predicted_pos, est_j.predicted_vel
+                        aoi_norm = float(np.clip(est_j.aoi_steps / max(self.config.cache_max_age_steps, 1), 0.0, 1.0))
+                        unc_j = float(est_j.uncertainty)
+                    elif dist_true <= env.config.sensor_range:
+                        pos_j, vel_j = rob_j.pos, rob_j.vel
+                        aoi_norm = 0.2
+                        unc_j = 0.2
+                    else:
+                        # Out of sensor range and no cached data: fallback unknown neighbor
+                        pos_j = rob_i.pos + np.array([env.config.sensor_range, 0.0], dtype=np.float32)
+                        vel_j = np.zeros(2, dtype=np.float32)
+                        aoi_norm = 1.0
+                        unc_j = 1.0
+
+                    r_ij, d_norm = InteractionRiskEstimator.compute_pairwise_risk_scalar(
+                        rob_i.pos, rob_i.vel, pos_j, vel_j,
+                        combined_radius=rob_i.radius * 2.0,
+                        sensor_range=env.config.sensor_range,
+                    )
+                    link_rel, link_rec = ch.link_model.get_observable_link_features(aid, o_aid, t_step)
+                    rels.append(link_rel)
+
+                    cand_masks[e_idx, i, j] = 1.0
+                    cand_feats[e_idx, i, j] = np.array(
+                        [r_ij, d_norm, aoi_norm, unc_j, link_rel, link_rec],
+                        dtype=np.float32,
+                    )
+
+                mean_rel = float(np.mean(rels)) if rels else 1.0
+                mean_aoi_arr[e_idx, i, 0] = agg["mean_aoi_norm"]
+                mean_unc_arr[e_idx, i, 0] = agg["mean_uncertainty"]
+                mean_rel_arr[e_idx, i, 0] = mean_rel
+
+                raw_comm_ctx[e_idx, i] = np.concatenate(
+                    [
+                        agg["aggregated_message"],
+                        np.array(
+                            [
+                                agg["mean_aoi_norm"],
+                                agg["mean_uncertainty"],
+                                agg["has_valid_cache"],
+                                mean_rel,
+                            ],
+                            dtype=np.float32,
+                        ),
+                    ]
+                )
+
+        # Torch forward pass (batched over E*N)
+        B = E * N
+        obs_t = torch.as_tensor(norm_obs.reshape(B, -1), dtype=torch.float32, device=self.device)
+        hid_t = torch.as_tensor(hidden_states.reshape(B, -1), dtype=torch.float32, device=self.device)
+        delta_t = torch.as_tensor(delta_obs.reshape(B, 1), dtype=torch.float32, device=self.device)
+        raw_ctx_t = torch.as_tensor(raw_comm_ctx.reshape(B, -1), dtype=torch.float32, device=self.device)
+        cand_f_t = torch.as_tensor(cand_feats.reshape(B, N, 6), dtype=torch.float32, device=self.device)
+        cand_m_t = torch.as_tensor(cand_masks.reshape(B, N), dtype=torch.float32, device=self.device)
+        aoi_t = torch.as_tensor(mean_aoi_arr.reshape(B, 1), dtype=torch.float32, device=self.device)
+        unc_t = torch.as_tensor(mean_unc_arr.reshape(B, 1), dtype=torch.float32, device=self.device)
+        rel_t = torch.as_tensor(mean_rel_arr.reshape(B, 1), dtype=torch.float32, device=self.device)
+        cd_t = torch.as_tensor(cooldown_arr.reshape(B, 1), dtype=torch.float32, device=self.device)
+
+        with torch.no_grad():
+            latent, next_hid = self.temporal_encoder(obs_t, hid_t)
+            risk_score, risk_unc, _ = self.risk_estimator(latent, obs_t)
+
+            if self.config.enable_comm:
+                ctx_proj = self.context_projector(raw_ctx_t)
+                actor_inp = torch.cat([latent, ctx_proj], dim=-1)
+                actions_t, action_lp_t = self.actor.act(actor_inp, deterministic=deterministic)
+
+                gate_dec_t, gate_prob_t, gate_lp_t, _ = self.event_trigger(
+                    latent, risk_score, risk_unc, delta_t, aoi_t, unc_t, rel_t, cd_t,
+                    deterministic=deterministic,
+                )
+                k_dec_t, k_lp_t, rec_slots_t, rec_lp_t = self.router.sample_routing(
+                    latent, cand_f_t, cand_m_t, deterministic=deterministic
+                )
+                messages_t = self.message_encoder(latent)
+            else:
+                actions_t, action_lp_t = self.actor.act(latent, deterministic=deterministic)
+                gate_dec_t = torch.zeros(B, 1, device=self.device)
+                gate_prob_t = torch.zeros(B, 1, device=self.device)
+                gate_lp_t = torch.zeros(B, 1, device=self.device)
+                k_dec_t = torch.zeros(B, dtype=torch.int64, device=self.device)
+                k_lp_t = torch.zeros(B, dtype=torch.float32, device=self.device)
+                rec_slots_t = torch.full((B, self.config.max_recipients), -1, dtype=torch.int64, device=self.device)
+                rec_lp_t = torch.zeros(B, dtype=torch.float32, device=self.device)
+                messages_t = torch.zeros(B, self.config.message_dim, device=self.device)
+
+            # Critic value V(s) or V(o_i)
+            if self.config.centralized_critic:
+                st_t = torch.as_tensor(state_batch, dtype=torch.float32, device=self.device)
+                val_e = self.critic(st_t).squeeze(-1).cpu().numpy()  # (E,)
+                values_np = np.repeat(val_e[:, None], N, axis=1).astype(np.float32)
+            else:
+                values_np = self.critic(obs_t).squeeze(-1).cpu().numpy().reshape(E, N).astype(np.float32)
+
+        actions_np = actions_t.cpu().numpy().reshape(E, N, self.config.action_dim).astype(np.float32)
+        action_lp_np = action_lp_t.cpu().numpy().reshape(E, N).astype(np.float32)
+        next_hid_np = next_hid.cpu().numpy().reshape(E, N, self.config.hidden_dim).astype(np.float32)
+        gate_dec_np = gate_dec_t.cpu().numpy().reshape(E, N).astype(np.float32)
+        gate_prob_np = gate_prob_t.cpu().numpy().reshape(E, N).astype(np.float32)
+        gate_lp_np = gate_lp_t.cpu().numpy().reshape(E, N).astype(np.float32)
+        k_dec_np = k_dec_t.cpu().numpy().reshape(E, N).astype(np.int64)
+        k_lp_np = k_lp_t.cpu().numpy().reshape(E, N).astype(np.float32)
+        rec_slots_np = rec_slots_t.cpu().numpy().reshape(E, N, self.config.max_recipients).astype(np.int64)
+        rec_lp_np = rec_lp_t.cpu().numpy().reshape(E, N).astype(np.float32)
+        messages_np = messages_t.cpu().numpy().reshape(E, N, self.config.message_dim).astype(np.float32)
+        risk_np = risk_score.cpu().numpy().reshape(E, N).astype(np.float32)
+
+        # Build per-env communication attempts & feed into channel simulator
+        comm_decisions_list: List[Dict[str, Any]] = []
+        bytes_per_msg = self.message_encoder.payload_bytes
+        for e_idx, env in enumerate(env_list):
+            aids = env.active_agent_ids
+            slot_to_aid = {env.robots[aid].slot_idx: aid for aid in aids}
+            tx_list: List[Dict[str, Any]] = []
+            c_dec: Dict[str, Any] = {}
+
+            for aid in aids:
+                i = env.robots[aid].slot_idx
+                should_send = bool(self.config.enable_comm and gate_dec_np[e_idx, i] > 0.5)
+                recs: List[str] = []
+                if should_send:
+                    if self.config.broadcast_mode:
+                        recs = [o for o in aids if o != aid]
+                    else:
+                        chosen_slots = [int(s) for s in rec_slots_np[e_idx, i] if s >= 0]
+                        recs = [slot_to_aid[s] for s in chosen_slots if s in slot_to_aid and slot_to_aid[s] != aid]
+
+                    if recs:
+                        last_send_step[e_idx, i] = current_steps[e_idx]
+                        rob_i = env.robots[aid]
+                        state_sum = np.array(
+                            [rob_i.pos[0], rob_i.pos[1], rob_i.vel[0], rob_i.vel[1]],
+                            dtype=np.float32,
+                        )
+                        for rec_aid in recs:
+                            tx_list.append(
+                                {
+                                    "sender": aid,
+                                    "receiver": rec_aid,
+                                    "payload": messages_np[e_idx, i],
+                                    "state_summary": state_sum,
+                                    "bytes": bytes_per_msg,
+                                }
+                            )
+                    else:
+                        should_send = False
+
+                c_dec[aid] = {
+                    "send": should_send,
+                    "recipients": recs,
+                    "bytes": bytes_per_msg if should_send else 0,
+                    "gate_prob": float(gate_prob_np[e_idx, i]),
+                    "k": int(k_dec_np[e_idx, i]),
+                    "risk": float(risk_np[e_idx, i]),
+                }
+
+            comm_decisions_list.append(c_dec)
+
+            # Advance channel simulator for step `current_steps[e_idx]` & deliver due packets into receiver caches
+            pos_map = {aid: env.robots[aid].pos for aid in aids}
+            delivered_by_recv, _ = channels[e_idx].step(
+                current_step=current_steps[e_idx],
+                transmissions=tx_list,
+                agent_positions=pos_map,
+                racks=env.layout.racks if env.layout else None,
+            )
+            for aid in aids:
+                caches[e_idx].update(aid, delivered_by_recv.get(aid, []), current_step=current_steps[e_idx])
+
+        return {
+            "actions": actions_np,
+            "action_log_probs": action_lp_np,
+            "values": values_np,
+            "next_hidden": next_hid_np,
+            "gate_decisions": gate_dec_np,
+            "gate_probs": gate_prob_np,
+            "gate_log_probs": gate_lp_np,
+            "k_decisions": k_dec_np,
+            "k_log_probs": k_lp_np,
+            "recipient_slots": rec_slots_np,
+            "recipient_log_probs": rec_lp_np,
+            "candidate_feats": cand_feats,
+            "candidate_masks": cand_masks,
+            "raw_comm_contexts": raw_comm_ctx,
+            "delta_obs": delta_obs,
+            "risk_scores": risk_np,
+            "comm_decisions_list": comm_decisions_list,
+            "norm_obs": norm_obs,
+        }
+
+    def compute_values(self, obs_batch: np.ndarray, state_batch: np.ndarray, active_masks: np.ndarray) -> np.ndarray:
+        E, N, _ = obs_batch.shape
+        with torch.no_grad():
+            if self.config.centralized_critic:
+                st_t = torch.as_tensor(state_batch, dtype=torch.float32, device=self.device)
+                val_e = self.critic(st_t).squeeze(-1).cpu().numpy()
+                return np.repeat(val_e[:, None], N, axis=1).astype(np.float32) * active_masks
+            norm_obs = self.normalize_obs(obs_batch, update=False)
+            obs_t = torch.as_tensor(norm_obs.reshape(E * N, -1), dtype=torch.float32, device=self.device)
+            return self.critic(obs_t).squeeze(-1).cpu().numpy().reshape(E, N).astype(np.float32) * active_masks
+
+    def train_step(self, buffer: MaskedMultiAgentRolloutBuffer) -> Dict[str, float]:
+        """
+        Joint CTDE PPO update over movement, gate, adaptive K, recipient routing,
+        centralized value critic, and auxiliary interaction-risk prediction.
+        Exogenous channel transitions are NEVER in PPO ratios.
+        """
+        self.set_train_mode()
+        actor_losses: List[float] = []
+        critic_losses: List[float] = []
+        comm_losses: List[float] = []
+        risk_losses: List[float] = []
+        entropies: List[float] = []
+
+        cfg = self.config
+        for _ in range(cfg.ppo_epochs):
+            for batch in buffer.get_generator(cfg.batch_size):
+                obs = batch["obs"]
+                states = batch["states"]
+                actions = batch["actions"]
+                old_action_lp = batch["old_action_log_probs"]
+                advantages = batch["advantages"]
+                returns = batch["returns"]
+                hidden = batch["hidden_states"]
+                raw_ctx = batch["comm_contexts"]
+                delta_obs = batch["delta_obs"]
+                risk_targets = batch["risk_targets"]
+
+                latent, _ = self.temporal_encoder(obs, hidden)
+                risk_score, risk_unc, _ = self.risk_estimator(latent, obs)
+
+                if cfg.enable_comm:
+                    ctx_proj = self.context_projector(raw_ctx)
+                    actor_inp = torch.cat([latent, ctx_proj], dim=-1)
+                else:
+                    actor_inp = latent
+
+                log_probs, entropy = self.actor.evaluate_actions(actor_inp, actions)
+                ratios = torch.exp(log_probs - old_action_lp)
+                surr1 = ratios * advantages
+                surr2 = torch.clamp(ratios, 1.0 - cfg.clip_param, 1.0 + cfg.clip_param) * advantages
+                policy_loss = -torch.min(surr1, surr2).mean()
+                actor_loss = policy_loss - cfg.entropy_coef * entropy.mean()
+
+                # Auxiliary interaction-risk supervised loss
+                if cfg.use_risk_estimator:
+                    risk_loss = nn.functional.binary_cross_entropy(
+                        torch.clamp(risk_score, 1e-4, 1.0 - 1e-4),
+                        risk_targets,
+                    )
+                else:
+                    risk_loss = torch.tensor(0.0, device=self.device)
+
+                # Policy-controlled communication decisions (PPO clipped surrogate)
+                comm_loss = torch.tensor(0.0, device=self.device)
+                if cfg.enable_comm and (cfg.use_event_trigger or (cfg.use_adaptive_topk and not cfg.broadcast_mode)):
+                    mean_aoi = raw_ctx[:, cfg.message_dim : cfg.message_dim + 1]
+                    mean_unc = raw_ctx[:, cfg.message_dim + 1 : cfg.message_dim + 2]
+                    mean_rel = raw_ctx[:, cfg.message_dim + 3 : cfg.message_dim + 4]
+                    cd_ready = torch.ones_like(mean_aoi)
+
+                    if cfg.use_event_trigger:
+                        gate_lp, gate_ent = self.event_trigger.evaluate_actions(
+                            latent.detach(), risk_score.detach(), risk_unc.detach(),
+                            delta_obs, mean_aoi, mean_unc, mean_rel, cd_ready,
+                            batch["gate_decisions"],
+                        )
+                        g_ratio = torch.exp(gate_lp - batch["old_gate_log_probs"])
+                        g_s1 = g_ratio * advantages
+                        g_s2 = torch.clamp(g_ratio, 1.0 - cfg.clip_param, 1.0 + cfg.clip_param) * advantages
+                        comm_loss = comm_loss - torch.min(g_s1, g_s2).mean() - cfg.comm_entropy_coef * gate_ent.mean()
+
+                    if not cfg.broadcast_mode:
+                        k_lp, k_ent, rec_lp, rec_ent = self.router.evaluate_routing(
+                            latent.detach(),
+                            batch["candidate_feats"],
+                            batch["candidate_masks"],
+                            batch["k_decisions"],
+                            batch["recipient_slots"],
+                        )
+                        if cfg.use_adaptive_topk:
+                            k_ratio = torch.exp(k_lp - batch["old_k_log_probs"])
+                            k_s1 = k_ratio * advantages
+                            k_s2 = torch.clamp(k_ratio, 1.0 - cfg.clip_param, 1.0 + cfg.clip_param) * advantages
+                            comm_loss = comm_loss - torch.min(k_s1, k_s2).mean() - cfg.comm_entropy_coef * k_ent.mean()
+
+                        has_rec = (batch["recipient_slots"][:, 0] >= 0).float()
+                        if has_rec.sum() > 0:
+                            r_ratio = torch.exp(rec_lp - batch["old_recipient_log_probs"])
+                            r_s1 = r_ratio * advantages * has_rec
+                            r_s2 = torch.clamp(r_ratio, 1.0 - cfg.clip_param, 1.0 + cfg.clip_param) * advantages * has_rec
+                            comm_loss = comm_loss - (torch.min(r_s1, r_s2).sum() / (has_rec.sum() + 1e-6))
+                            comm_loss = comm_loss - cfg.comm_entropy_coef * (rec_ent * has_rec).sum() / (has_rec.sum() + 1e-6)
+
+                total_actor_comm = actor_loss + cfg.lambda_risk_aux * risk_loss + comm_loss
+
+                self.actor_optimizer.zero_grad()
+                self.comm_optimizer.zero_grad()
+                total_actor_comm.backward()
+                nn.utils.clip_grad_norm_(
+                    list(self.temporal_encoder.parameters())
+                    + list(self.risk_estimator.parameters())
+                    + list(self.context_projector.parameters())
+                    + list(self.actor.parameters()),
+                    cfg.max_grad_norm,
+                )
+                nn.utils.clip_grad_norm_(
+                    list(self.event_trigger.parameters())
+                    + list(self.router.parameters())
+                    + list(self.message_encoder.parameters()),
+                    cfg.max_grad_norm,
+                )
+                self.actor_optimizer.step()
+                self.comm_optimizer.step()
+
+                # Critic update
+                critic_inp = states if cfg.centralized_critic else obs
+                values = self.critic(critic_inp).squeeze(-1)
+                value_loss = 0.5 * ((values - returns) ** 2).mean()
+                self.critic_optimizer.zero_grad()
+                (cfg.value_loss_coef * value_loss).backward()
+                nn.utils.clip_grad_norm_(self.critic.parameters(), cfg.max_grad_norm)
+                self.critic_optimizer.step()
+
+                actor_losses.append(float(policy_loss.item()))
+                critic_losses.append(float(value_loss.item()))
+                comm_losses.append(float(comm_loss.item()))
+                risk_losses.append(float(risk_loss.item()))
+                entropies.append(float(entropy.mean().item()))
+
+        return {
+            "actor_loss": float(np.mean(actor_losses)) if actor_losses else 0.0,
+            "critic_loss": float(np.mean(critic_losses)) if critic_losses else 0.0,
+            "comm_loss": float(np.mean(comm_losses)) if comm_losses else 0.0,
+            "risk_loss": float(np.mean(risk_losses)) if risk_losses else 0.0,
+            "entropy": float(np.mean(entropies)) if entropies else 0.0,
+        }
+
+    def save_checkpoint(self, path: Path, metadata: Optional[Dict[str, Any]] = None) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(
+            {
+                "schema_version": "r2c_mappo_v2",
+                "config": asdict(self.config),
+                "obs_rms": self.obs_rms.state_dict(),
+                "temporal_encoder": self.temporal_encoder.state_dict(),
+                "risk_estimator": self.risk_estimator.state_dict(),
+                "event_trigger": self.event_trigger.state_dict(),
+                "router": self.router.state_dict(),
+                "message_encoder": self.message_encoder.state_dict(),
+                "context_projector": self.context_projector.state_dict(),
+                "actor": self.actor.state_dict(),
+                "critic": self.critic.state_dict(),
+                "actor_optimizer": self.actor_optimizer.state_dict(),
+                "comm_optimizer": self.comm_optimizer.state_dict(),
+                "critic_optimizer": self.critic_optimizer.state_dict(),
+                "total_steps": self.total_steps,
+                "total_episodes": self.total_episodes,
+                "metadata": metadata or {},
+            },
+            path,
+        )
+
+    @classmethod
+    def load_checkpoint(
+        cls,
+        path: Path,
+        device: torch.device = torch.device("cpu"),
+        load_optimizers: bool = True,
+    ) -> R2CMAPPOPolicy:
+        ckpt = torch.load(path, map_location=device, weights_only=False)
+        cfg = R2CConfig(**ckpt["config"])
+        policy = cls(cfg, device=device)
+        policy.obs_rms.load_state_dict(ckpt["obs_rms"])
+        policy.temporal_encoder.load_state_dict(ckpt["temporal_encoder"])
+        policy.risk_estimator.load_state_dict(ckpt["risk_estimator"])
+        policy.event_trigger.load_state_dict(ckpt["event_trigger"])
+        policy.router.load_state_dict(ckpt["router"])
+        policy.message_encoder.load_state_dict(ckpt["message_encoder"])
+        policy.context_projector.load_state_dict(ckpt["context_projector"])
+        policy.actor.load_state_dict(ckpt["actor"])
+        policy.critic.load_state_dict(ckpt["critic"])
+        if load_optimizers:
+            policy.actor_optimizer.load_state_dict(ckpt["actor_optimizer"])
+            policy.comm_optimizer.load_state_dict(ckpt["comm_optimizer"])
+            policy.critic_optimizer.load_state_dict(ckpt["critic_optimizer"])
+        policy.total_steps = int(ckpt.get("total_steps", 0))
+        policy.total_episodes = int(ckpt.get("total_episodes", 0))
+        return policy

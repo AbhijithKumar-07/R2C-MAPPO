@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { WarehouseRenderer, RenderOptions } from "./WarehouseRenderer";
 import { CameraMode } from "./IsometricMath";
-import { AgentData, TargetData, ObstacleData, CommLinkData } from "@/types";
+import { AgentData, TargetData, ObstacleData, CommLinkData, RackData, AisleData, FloorBoundsData } from "@/types";
 import { ZoomIn, ZoomOut, Maximize2, Move } from "lucide-react";
 
 interface WarehouseCanvasProps {
@@ -11,6 +11,9 @@ interface WarehouseCanvasProps {
   targets?: TargetData[];
   obstacles?: ObstacleData[];
   commLinks?: CommLinkData[];
+  racks?: RackData[];
+  aisles?: AisleData[];
+  floorBounds?: FloorBoundsData;
   viewMode: CameraMode;
   onSetViewMode?: (mode: CameraMode) => void;
   showRays: boolean;
@@ -27,6 +30,9 @@ export function WarehouseCanvas({
   targets = [],
   obstacles = [],
   commLinks = [],
+  racks = [],
+  aisles = [],
+  floorBounds,
   viewMode,
   onSetViewMode,
   showRays,
@@ -89,6 +95,9 @@ export function WarehouseCanvas({
     targets,
     obstacles,
     commLinks,
+    racks,
+    aisles,
+    floorBounds,
     options: {
       showRays,
       showRF,
@@ -106,6 +115,9 @@ export function WarehouseCanvas({
       targets,
       obstacles,
       commLinks,
+      racks,
+      aisles,
+      floorBounds,
       options: {
         showRays,
         showRF,
@@ -121,6 +133,9 @@ export function WarehouseCanvas({
     targets,
     obstacles,
     commLinks,
+    racks,
+    aisles,
+    floorBounds,
     showRays,
     showRF,
     showWaypoints,
@@ -142,7 +157,10 @@ export function WarehouseCanvas({
           d.targets,
           d.obstacles,
           d.commLinks,
-          d.options
+          d.options,
+          d.racks,
+          d.aisles,
+          d.floorBounds
         );
       }
       animId = requestAnimationFrame(loop);

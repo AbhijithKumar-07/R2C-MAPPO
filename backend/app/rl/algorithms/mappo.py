@@ -137,8 +137,22 @@ class MAPPO(BaseMARLAlgorithm):
                 if self.share_actor_params:
                     log_probs, entropy = self.actor.evaluate_actions(obs, actions)
                 else:
-                    # In non-shared mode, evaluate per agent
-                    log_probs, entropy = self.actors[0].evaluate_actions(obs, actions)
+                    # Evaluate each agent's own actor network when parameters are unshared
+                    agent_idx = batch.get("agent_ids")
+                    if agent_idx is not None:
+                        lp_list = []
+                        ent_list = []
+                        for idx_in_b in range(obs.shape[0]):
+                            aid_i = int(agent_idx[idx_in_b].item()) % len(self.actors)
+                            lp_i, ent_i = self.actors[aid_i].evaluate_actions(
+                                obs[idx_in_b : idx_in_b + 1], actions[idx_in_b : idx_in_b + 1]
+                            )
+                            lp_list.append(lp_i)
+                            ent_list.append(ent_i)
+                        log_probs = torch.cat(lp_list, dim=0)
+                        entropy = torch.cat(ent_list, dim=0)
+                    else:
+                        log_probs, entropy = self.actors[0].evaluate_actions(obs, actions)
 
                 ratios = torch.exp(log_probs - old_log_probs)
                 surr1 = ratios * advantages

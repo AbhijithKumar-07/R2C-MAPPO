@@ -20,7 +20,7 @@ import {
   projectPoint,
   drawIsoBox,
 } from "./IsometricMath";
-import { AgentData, TargetData, ObstacleData, CommLinkData } from "@/types";
+import { AgentData, TargetData, ObstacleData, CommLinkData, RackData, AisleData, FloorBoundsData } from "@/types";
 
 export interface RenderOptions {
   showRays: boolean;
@@ -118,6 +118,7 @@ export class WarehouseRenderer {
     string,
     { x: number; y: number; heading: number; speed: number }
   > = {};
+  private smoothObstacles: Record<string, { x: number; y: number; heading: number }> = {};
 
   // Global animation tick counter
   private animTick: number = 0;
@@ -218,8 +219,12 @@ export class WarehouseRenderer {
     targets: TargetData[] = [],
     obstacles: ObstacleData[] = [],
     commLinks: CommLinkData[] = [],
-    options: RenderOptions
+    options: RenderOptions,
+    racks: RackData[] = [],
+    aisles: AisleData[] = [],
+    floorBounds?: FloorBoundsData
   ) {
+    const bounds: FloorBoundsData = floorBounds ?? { min_x: 0.05, max_x: 0.95, min_y: 0.05, max_y: 0.95 };
     const ctx = this.ctx;
     const w = this.width;
     const h = this.height;
@@ -343,20 +348,17 @@ export class WarehouseRenderer {
       },
     ] as unknown as ObstacleData[];
 
-    // Ensure no obstacle ever sits right in front of Delivery 5 (x: 0.52, y: 0.82)
-    let activeObstacles = rawObstacles.map((obs) => {
-      if (Math.hypot(obs.position.x - 0.52, obs.position.y - 0.82) < 0.10) {
-        return {
-          ...obs,
-          position: { x: 0.52, y: 0.66 }, // Reposition to open transit corridor
-        };
-      }
-      return obs;
-    });
+    // Preserve true physics obstacle coordinates without teleport hacks
+    const activeObstacles = rawObstacles;
 
-    // Smooth position interpolation for fluid 60 FPS motion
+    // Prune stale cached entities after reset/preset switches and smooth positions
+    const activeAgentKeys = new Set(activeAgents.map((a) => a.id));
+    Object.keys(this.smoothPositions).forEach((k) => {
+      if (!activeAgentKeys.has(k)) delete this.smoothPositions[k];
+    });
     activeAgents.forEach((ag) => {
-      if (!this.smoothPositions[ag.id]) {
+      const cur = this.smoothPositions[ag.id];
+      if (!cur || Math.hypot(ag.position.x - cur.x, ag.position.y - cur.y) > 0.25) {
         this.smoothPositions[ag.id] = {
           x: ag.position.x,
           y: ag.position.y,
@@ -364,12 +366,74 @@ export class WarehouseRenderer {
           speed: ag.speed ?? 0,
         };
       } else {
-        const cur = this.smoothPositions[ag.id];
-        cur.x += (ag.position.x - cur.x) * 0.28;
-        cur.y += (ag.position.y - cur.y) * 0.28;
+        cur.x += (ag.position.x - cur.x) * 0.32;
+        cur.y += (ag.position.y - cur.y) * 0.32;
         cur.heading = ag.heading ?? cur.heading;
         cur.speed = ag.speed ?? cur.speed;
       }
+    });
+
+    const activeObsKeys = new Set(activeObstacles.map((o) => String(o.id)));
+    Object.keys(this.smoothObstacles).forEach((k) => {
+      if (!activeObsKeys.has(k)) delete this.smoothObstacles[k];
+    });
+    activeObstacles.forEach((obs) => {
+      const key = String(obs.id);
+      const rawHeading = obs.heading ?? 0;
+      const cur = this.smoothObstacles[key];
+      if (!cur || Math.hypot(obs.position.x - cur.x, obs.position.y - cur.y) > 0.25) {
+        this.smoothObstacles[key] = { x: obs.position.x, y: obs.position.y, heading: rawHeading };
+      } else {
+        cur.x += (obs.position.x - cur.x) * 0.35;
+        cur.y += (obs.position.y - cur.y) * 0.35;
+        cur.heading = obs.heading ?? cur.heading;
+      }
+    });
+
+    // Clamp interpolated visual coordinates strictly outside racks and inside floor walls
+    const clampVisPoint = (pt: { x: number; y: number }, rNorm: number) => {
+      const pad = Math.max(0.01, rNorm);
+      pt.x = Math.max(bounds.min_x + pad, Math.min(bounds.max_x - pad, pt.x));
+      pt.y = Math.max(bounds.min_y + pad, Math.min(bounds.max_y - pad, pt.y));
+      for (const rk of racks) {
+        const minX = rk.cx_norm - rk.w_norm * 0.5;
+        const maxX = rk.cx_norm + rk.w_norm * 0.5;
+        const minY = rk.cy_norm - rk.h_norm * 0.5;
+        const maxY = rk.cy_norm + rk.h_norm * 0.5;
+        const cx = Math.max(minX, Math.min(maxX, pt.x));
+        const cy = Math.max(minY, Math.min(maxY, pt.y));
+        const dx = pt.x - cx;
+        const dy = pt.y - cy;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < pad * pad) {
+          if (d2 > 1e-10) {
+            const d = Math.sqrt(d2);
+            pt.x += (dx / d) * (pad - d);
+            pt.y += (dy / d) * (pad - d);
+          } else {
+            const pL = Math.abs(pt.x - minX);
+            const pR = Math.abs(maxX - pt.x);
+            const pT = Math.abs(pt.y - minY);
+            const pB = Math.abs(maxY - pt.y);
+            const m = Math.min(pL, pR, pT, pB);
+            if (m === pL) pt.x = minX - pad;
+            else if (m === pR) pt.x = maxX + pad;
+            else if (m === pT) pt.y = minY - pad;
+            else pt.y = maxY + pad;
+          }
+        }
+      }
+      pt.x = Math.max(bounds.min_x + pad, Math.min(bounds.max_x - pad, pt.x));
+      pt.y = Math.max(bounds.min_y + pad, Math.min(bounds.max_y - pad, pt.y));
+    };
+
+    activeAgents.forEach((ag) => {
+      const s = this.smoothPositions[ag.id];
+      if (s && racks.length > 0) clampVisPoint(s, ag.radius ?? 0.013);
+    });
+    activeObstacles.forEach((obs) => {
+      const s = this.smoothObstacles[String(obs.id)];
+      if (s && racks.length > 0) clampVisPoint(s, obs.radius ?? 0.015);
     });
 
     // High-DPI context scaling: guarantees pixel-perfect clarity
@@ -389,7 +453,7 @@ export class WarehouseRenderer {
     // CAMERA MODE 2: CLEAN 2D CAD ARCHITECTURAL BLUEPRINT (Top-Down)
     // ─────────────────────────────────────────────────────────────
     if (cam.mode === "Top-Down") {
-      this.renderArchitecturalTopDown(activeAgents, activeTargets, activeObstacles, commLinks, options);
+      this.renderArchitecturalTopDown(activeAgents, activeTargets, activeObstacles, commLinks, options, racks, aisles, bounds);
       ctx.restore();
       return;
     }
@@ -406,36 +470,90 @@ export class WarehouseRenderer {
     ctx.fillRect(0, 0, w, h);
 
     // 1. Enclosed Warehouse Floor & Solid Tall Perimeter Walls
-    this.renderIsometricFloorAndWalls(options);
+    this.renderIsometricFloorAndWalls(options, bounds);
 
-    // 2. Road Highway Guidance Network & Circular Road Discs (Image 2 Dark Road)
+    // 2. Road Highway Guidance Network (Procedural aisles from backend when available)
     if (options.showWaypoints && options.visibilityState.agv_lanes !== false) {
-      this.renderGuidanceHighways(cam);
+      this.renderGuidanceHighways(cam, aisles);
     }
 
-    // 3. Dense Multi-Tier Industrial Storage Racks (Both Perimeter & Center Picking Aisles)
-    if (options.visibilityState.racks_all !== false) {
+    // 3. Floor Markings Pass (Station floor zones & AMR floor rings/routes at z = 0)
+    const hasProceduralStations = activeTargets.some((t) => Boolean(t.station_type));
+    if (!hasProceduralStations) {
+      this.renderChargingStation(cam);
+    }
+    if (options.visibilityState.targets_all !== false) {
+      this.renderStationFloorZones(cam, activeTargets);
+    }
+    this.renderRobotFloorOverlays(cam, activeAgents, activeTargets, options, aisles);
+
+    // Fallback demo racks if backend procedural racks aren't supplied
+    if (options.visibilityState.racks_all !== false && (!racks || racks.length === 0)) {
       this.renderMultiAisleStorageRacks(cam, options);
     }
 
-    // 4. High-Speed Inductive Fast-Charging Bay Aligned with West Highway
-    this.renderChargingStation(cam);
+    // 4. Unified Depth-Sorted 3D Solid Objects (Painter's Order across Racks, Stations, AMRs, Obstacles)
+    const sceneItems: Array<{
+      id: string;
+      minX: number;
+      maxX: number;
+      minY: number;
+      maxY: number;
+      centerDepth: number;
+      drawGeometry: () => void;
+      drawOverlay?: () => void;
+    }> = [];
 
-    // 5. Outbound Conveyors, Motorized Parcel Beds & Barcode Scanners
-    if (options.visibilityState.targets_all !== false) {
-      this.renderLogisticsBaysAndConveyors(cam, activeTargets);
+    if (options.visibilityState.racks_all !== false && racks && racks.length > 0) {
+      racks.forEach((rk, i) => {
+        const hw = rk.w_norm * 0.5;
+        const hh = rk.h_norm * 0.5;
+        sceneItems.push({
+          id: `rack_${rk.id}`,
+          minX: rk.cx_norm - hw,
+          maxX: rk.cx_norm + hw,
+          minY: rk.cy_norm - hh,
+          maxY: rk.cy_norm + hh,
+          centerDepth: projectPoint({ x: rk.cx_norm, y: rk.cy_norm, z: 0 }, cam).depth,
+          drawGeometry: () => {
+            drawIsoBox(
+              ctx,
+              { x: rk.cx_norm, y: rk.cy_norm, z: 0 },
+              { width: rk.w_norm, length: rk.h_norm, height: 0.08 },
+              {
+                top: "#64748b",
+                left: i % 2 === 0 ? "#475569" : "#334155",
+                right: "#334155",
+                stroke: "#1e293b",
+              },
+              cam
+            );
+            drawIsoBox(
+              ctx,
+              { x: rk.cx_norm, y: rk.cy_norm, z: 0.08 },
+              { width: rk.w_norm * 0.72, length: rk.h_norm * 0.72, height: 0.025 },
+              { top: "#d97706", left: "#92400e", right: "#b45309", stroke: "#78350f" },
+              cam
+            );
+          },
+        });
+      });
     }
 
-    // 6. Realistic Corridor Navigation Routes with Floor Lighting & Proportional AMRs (Image 2)
-    this.renderRobotsAndRoutes(cam, activeAgents, activeTargets, options);
+    if (options.visibilityState.targets_all !== false) {
+      this.collectStation3DItems(cam, activeTargets, sceneItems);
+    }
+    this.collectRobot3DItems(cam, activeAgents, options, sceneItems);
+    this.collectObstacle3DItems(cam, activeObstacles, sceneItems);
 
-    // 7. Dynamic Obstacles: 3D Counterbalance Forklifts & Warehouse Staff
-    this.renderObstacles(cam, activeObstacles);
+    const orderedItems = this.sortIsoSceneItems(sceneItems);
+    orderedItems.forEach((item) => item.drawGeometry());
 
-    // 8. Cybernetic Comm-MAPPO Laser Links & Exchange Signals
+    // 5. Cybernetic RF Links & Crisp Top-Layer Floating Labels
     if (options.showRF) {
       this.renderCommunicationLinks(cam, activeAgents, commLinks, options);
     }
+    orderedItems.forEach((item) => item.drawOverlay?.());
 
     ctx.restore();
   }
@@ -443,15 +561,22 @@ export class WarehouseRenderer {
   /**
    * Renders the authentic warehouse with clean industrial walls & polished grey concrete floor (Reference Image Recreated)
    */
-  private renderIsometricFloorAndWalls(options: RenderOptions) {
+  private renderIsometricFloorAndWalls(options: RenderOptions, bounds: FloorBoundsData) {
     const ctx = this.ctx;
     const cam = this.camera;
 
-    // Floor 4 corner vertices in [0..1] normalized coordinate space
-    const pTop = projectPoint({ x: 0.05, y: 0.05, z: 0 }, cam);
-    const pRight = projectPoint({ x: 0.95, y: 0.05, z: 0 }, cam);
-    const pBottom = projectPoint({ x: 0.95, y: 0.95, z: 0 }, cam);
-    const pLeft = projectPoint({ x: 0.05, y: 0.95, z: 0 }, cam);
+    const minX = bounds.min_x;
+    const maxX = bounds.max_x;
+    const minY = bounds.min_y;
+    const maxY = bounds.max_y;
+    const spanX = maxX - minX;
+    const spanY = maxY - minY;
+
+    // Floor 4 corner vertices matching exact metric aspect ratio
+    const pTop = projectPoint({ x: minX, y: minY, z: 0 }, cam);
+    const pRight = projectPoint({ x: maxX, y: minY, z: 0 }, cam);
+    const pBottom = projectPoint({ x: maxX, y: maxY, z: 0 }, cam);
+    const pLeft = projectPoint({ x: minX, y: maxY, z: 0 }, cam);
 
     // Outer Foundation Deep Drop Shadow
     ctx.beginPath();
@@ -463,7 +588,7 @@ export class WarehouseRenderer {
     ctx.fillStyle = "rgba(15, 23, 42, 0.28)";
     ctx.fill();
 
-    // Neutral Grey Concrete Floor Slab (Exact Reference Image Style)
+    // Neutral Grey Concrete Floor Slab
     ctx.beginPath();
     ctx.moveTo(pTop.x, pTop.y);
     ctx.lineTo(pRight.x, pRight.y);
@@ -510,15 +635,15 @@ export class WarehouseRenderer {
       const divisions = 14;
       for (let i = 1; i < divisions; i++) {
         const t = i / divisions;
-        const a1 = projectPoint({ x: 0.05 + t * 0.90, y: 0.05, z: 0 }, cam);
-        const a2 = projectPoint({ x: 0.05 + t * 0.90, y: 0.95, z: 0 }, cam);
+        const a1 = projectPoint({ x: minX + t * spanX, y: minY, z: 0 }, cam);
+        const a2 = projectPoint({ x: minX + t * spanX, y: maxY, z: 0 }, cam);
         ctx.beginPath();
         ctx.moveTo(a1.x, a1.y);
         ctx.lineTo(a2.x, a2.y);
         ctx.stroke();
 
-        const b1 = projectPoint({ x: 0.05, y: 0.05 + t * 0.90, z: 0 }, cam);
-        const b2 = projectPoint({ x: 0.95, y: 0.05 + t * 0.90, z: 0 }, cam);
+        const b1 = projectPoint({ x: minX, y: minY + t * spanY, z: 0 }, cam);
+        const b2 = projectPoint({ x: maxX, y: minY + t * spanY, z: 0 }, cam);
         ctx.beginPath();
         ctx.moveTo(b1.x, b1.y);
         ctx.lineTo(b2.x, b2.y);
@@ -529,11 +654,11 @@ export class WarehouseRenderer {
     // ─────────────────────────────────────────────────────────────
     // SOLID INDUSTRIAL WAREHOUSE WALLS (Clean Concrete Panels)
     // ─────────────────────────────────────────────────────────────
-    const wallHeight = 0.22; // Proportional industrial wall height
+    const wallHeight = 0.22;
 
     // 1. Back-Left North-West Wall (from pTop to pLeft)
-    const pTopTop = projectPoint({ x: 0.05, y: 0.05, z: wallHeight }, cam);
-    const pLeftTop = projectPoint({ x: 0.05, y: 0.95, z: wallHeight }, cam);
+    const pTopTop = projectPoint({ x: minX, y: minY, z: wallHeight }, cam);
+    const pLeftTop = projectPoint({ x: minX, y: maxY, z: wallHeight }, cam);
 
     ctx.beginPath();
     ctx.moveTo(pTop.x, pTop.y);
@@ -541,7 +666,7 @@ export class WarehouseRenderer {
     ctx.lineTo(pLeftTop.x, pLeftTop.y);
     ctx.lineTo(pLeft.x, pLeft.y);
     ctx.closePath();
-    ctx.fillStyle = "#8a96a7"; // Shaded industrial concrete wall face
+    ctx.fillStyle = "#8a96a7";
     ctx.fill();
     ctx.strokeStyle = "#64748b";
     ctx.lineWidth = 1.2;
@@ -550,8 +675,8 @@ export class WarehouseRenderer {
     // Wall Panel Expansion Seams (Left Wall)
     for (let i = 1; i < 7; i++) {
       const t = i / 7;
-      const wBase = projectPoint({ x: 0.05, y: 0.05 + t * 0.90, z: 0 }, cam);
-      const wTop = projectPoint({ x: 0.05, y: 0.05 + t * 0.90, z: wallHeight }, cam);
+      const wBase = projectPoint({ x: minX, y: minY + t * spanY, z: 0 }, cam);
+      const wTop = projectPoint({ x: minX, y: minY + t * spanY, z: wallHeight }, cam);
       ctx.beginPath();
       ctx.moveTo(wBase.x, wBase.y);
       ctx.lineTo(wTop.x, wTop.y);
@@ -561,8 +686,8 @@ export class WarehouseRenderer {
     }
 
     // Top Coping Cap (Left Wall)
-    const pTopCap0 = projectPoint({ x: 0.045, y: 0.045, z: wallHeight + 0.010 }, cam);
-    const pLeftCap0 = projectPoint({ x: 0.045, y: 0.955, z: wallHeight + 0.010 }, cam);
+    const pTopCap0 = projectPoint({ x: minX - 0.005, y: minY - 0.005, z: wallHeight + 0.010 }, cam);
+    const pLeftCap0 = projectPoint({ x: minX - 0.005, y: maxY + 0.005, z: wallHeight + 0.010 }, cam);
     ctx.beginPath();
     ctx.moveTo(pTopTop.x, pTopTop.y);
     ctx.lineTo(pTopCap0.x, pTopCap0.y);
@@ -573,8 +698,8 @@ export class WarehouseRenderer {
     ctx.fill();
 
     // Safety Baseboard (Left Wall)
-    const pTopKick = projectPoint({ x: 0.05, y: 0.05, z: 0.012 }, cam);
-    const pLeftKick = projectPoint({ x: 0.05, y: 0.95, z: 0.012 }, cam);
+    const pTopKick = projectPoint({ x: minX, y: minY, z: 0.012 }, cam);
+    const pLeftKick = projectPoint({ x: minX, y: maxY, z: 0.012 }, cam);
     ctx.beginPath();
     ctx.moveTo(pTop.x, pTop.y);
     ctx.lineTo(pTopKick.x, pTopKick.y);
@@ -585,21 +710,21 @@ export class WarehouseRenderer {
     ctx.fill();
 
     // 2. Back-Right North-East Wall (from pTop to pRight - Illuminated Side)
-    const pRightTop = projectPoint({ x: 0.95, y: 0.05, z: wallHeight }, cam);
+    const pRightTop = projectPoint({ x: maxX, y: minY, z: wallHeight }, cam);
     ctx.beginPath();
     ctx.moveTo(pTop.x, pTop.y);
     ctx.lineTo(pTopTop.x, pTopTop.y);
     ctx.lineTo(pRightTop.x, pRightTop.y);
     ctx.lineTo(pRight.x, pRight.y);
     ctx.closePath();
-    ctx.fillStyle = "#b8c4d2"; // Illuminated concrete wall face
+    ctx.fillStyle = "#b8c4d2";
     ctx.fill();
     ctx.strokeStyle = "#78889b";
     ctx.lineWidth = 1.2;
     ctx.stroke();
 
     // Top Coping Cap (Right Wall)
-    const pRightCap0 = projectPoint({ x: 0.955, y: 0.045, z: wallHeight + 0.010 }, cam);
+    const pRightCap0 = projectPoint({ x: maxX + 0.005, y: minY - 0.005, z: wallHeight + 0.010 }, cam);
     ctx.beginPath();
     ctx.moveTo(pTopTop.x, pTopTop.y);
     ctx.lineTo(pTopCap0.x, pTopCap0.y);
@@ -610,7 +735,7 @@ export class WarehouseRenderer {
     ctx.fill();
 
     // Safety Baseboard (Right Wall)
-    const pRightKick = projectPoint({ x: 0.95, y: 0.05, z: 0.012 }, cam);
+    const pRightKick = projectPoint({ x: maxX, y: minY, z: 0.012 }, cam);
     ctx.beginPath();
     ctx.moveTo(pTop.x, pTop.y);
     ctx.lineTo(pTopKick.x, pTopKick.y);
@@ -620,19 +745,16 @@ export class WarehouseRenderer {
     ctx.fillStyle = "#475569";
     ctx.fill();
 
-    // ─────────────────────────────────────────────────────────────
-    // BRIGHT YELLOW SAFETY PORTAL DOORWAY ON EAST WALL (Exact Reference Image Recreated)
-    // ─────────────────────────────────────────────────────────────
-    const doorX1 = 0.74;
-    const doorX2 = 0.86;
+    // Bright Yellow Safety Portal Doorway flush on North-East wall
+    const doorX1 = minX + spanX * 0.76;
+    const doorX2 = minX + spanX * 0.89;
     const doorH = 0.16;
 
-    const pd0 = projectPoint({ x: doorX1, y: 0.05, z: 0 }, cam);
-    const pd1 = projectPoint({ x: doorX2, y: 0.05, z: 0 }, cam);
-    const pd2 = projectPoint({ x: doorX2, y: 0.05, z: doorH }, cam);
-    const pd3 = projectPoint({ x: doorX1, y: 0.05, z: doorH }, cam);
+    const pd0 = projectPoint({ x: doorX1, y: minY, z: 0 }, cam);
+    const pd1 = projectPoint({ x: doorX2, y: minY, z: 0 }, cam);
+    const pd2 = projectPoint({ x: doorX2, y: minY, z: doorH }, cam);
+    const pd3 = projectPoint({ x: doorX1, y: minY, z: doorH }, cam);
 
-    // Doorway opening void (Illuminated exterior staging)
     ctx.beginPath();
     ctx.moveTo(pd0.x, pd0.y);
     ctx.lineTo(pd1.x, pd1.y);
@@ -645,41 +767,32 @@ export class WarehouseRenderer {
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // Safety Yellow Door Arch Steel Frame & Post (Reference Image Portal)
     const postW = 0.014;
-    // Left Vertical Yellow Safety Post
     drawIsoBox(
       ctx,
-      { x: doorX1 - 0.008, y: 0.05, z: 0 },
+      { x: doorX1 - 0.008, y: minY, z: 0 },
       { width: postW, length: postW, height: doorH + 0.02 },
       { top: "#facc15", left: "#ca8a04", right: "#eab308", stroke: "#854d0e" },
       cam
     );
-
-    // Top Horizontal Yellow Lintel Bar
     drawIsoBox(
       ctx,
-      { x: (doorX1 + doorX2) / 2, y: 0.05, z: doorH },
+      { x: (doorX1 + doorX2) / 2, y: minY, z: doorH },
       { width: doorX2 - doorX1 + 0.02, length: postW, height: 0.014 },
       { top: "#facc15", left: "#ca8a04", right: "#eab308", stroke: "#854d0e" },
       cam
     );
-
-    // Right Boundary Post
     drawIsoBox(
       ctx,
-      { x: doorX2 + 0.008, y: 0.05, z: 0 },
+      { x: doorX2 + 0.008, y: minY, z: 0 },
       { width: postW, length: postW, height: doorH + 0.02 },
       { top: "#facc15", left: "#ca8a04", right: "#eab308", stroke: "#854d0e" },
       cam
     );
 
-    // Yellow Floor Staging Brackets at Portal Entrance
-    const pt0 = projectPoint({ x: doorX1 - 0.02, y: 0.06, z: 0 }, cam);
-    const pt1 = projectPoint({ x: doorX2 + 0.02, y: 0.06, z: 0 }, cam);
-    const pt2 = projectPoint({ x: doorX2 + 0.02, y: 0.12, z: 0 }, cam);
-    const pt3 = projectPoint({ x: doorX1 - 0.02, y: 0.12, z: 0 }, cam);
-
+    const pt0 = projectPoint({ x: doorX1 - 0.02, y: minY + 0.01, z: 0 }, cam);
+    const pt1 = projectPoint({ x: doorX2 + 0.02, y: minY + 0.01, z: 0 }, cam);
+    const pt2 = projectPoint({ x: doorX2 + 0.02, y: minY + 0.06, z: 0 }, cam);
     ctx.strokeStyle = "#eab308";
     ctx.lineWidth = 2.0;
     ctx.beginPath();
@@ -692,10 +805,24 @@ export class WarehouseRenderer {
   /**
    * Renders the Industrial Painted Yellow Navigation Highways, Turntable Nodes & Directional Chevrons (Exact Reference Image Recreated)
    */
-  private renderGuidanceHighways(cam: CameraConfig) {
+  private renderGuidanceHighways(cam: CameraConfig, aisles: AisleData[] = []) {
     const ctx = this.ctx;
 
-    // 4 Longitudinal and 4 Transversal highway corridors forming square grid
+    if (aisles && aisles.length > 0) {
+      ctx.strokeStyle = "rgba(234, 179, 8, 0.80)";
+      ctx.lineWidth = 2.4;
+      aisles.forEach((a) => {
+        const pStart = projectPoint({ x: a.p1.x, y: a.p1.y }, cam);
+        const pEnd = projectPoint({ x: a.p2.x, y: a.p2.y }, cam);
+        ctx.beginPath();
+        ctx.moveTo(pStart.x, pStart.y);
+        ctx.lineTo(pEnd.x, pEnd.y);
+        ctx.stroke();
+      });
+      return;
+    }
+
+    // Fallback static grid when no procedural layout is active
     const xLanes = [0.22, 0.42, 0.62, 0.82];
     const yHighways = [0.22, 0.42, 0.62, 0.82];
 
@@ -1041,126 +1168,213 @@ export class WarehouseRenderer {
   }
 
   /**
-   * Renders Demonstrative Pickup & Drop Stations with Staged Goods & Roller Conveyors
+   * Topological back-to-front Painter's Sort for axis-aligned 3D footprints in isometric/perspective view.
+   * Ensures objects behind a tall rack or vehicle are always occluded rather than rendering above it.
    */
-  private renderLogisticsBaysAndConveyors(cam: CameraConfig, targets: TargetData[]) {
+  private sortIsoSceneItems<
+    T extends {
+      id: string;
+      minX: number;
+      maxX: number;
+      minY: number;
+      maxY: number;
+      centerDepth: number;
+    }
+  >(items: T[]): T[] {
+    const n = items.length;
+    if (n <= 1) return items;
+
+    const eps = 1e-4;
+    const adj: number[][] = Array.from({ length: n }, () => []);
+    const indeg = new Array<number>(n).fill(0);
+
+    for (let i = 0; i < n; i++) {
+      const a = items[i];
+      for (let j = i + 1; j < n; j++) {
+        const b = items[j];
+        const bBehindX = b.maxX <= a.minX + eps;
+        const aBehindX = a.maxX <= b.minX + eps;
+        const bBehindY = b.maxY <= a.minY + eps;
+        const aBehindY = a.maxY <= b.minY + eps;
+
+        if ((bBehindX || bBehindY) && !(aBehindX || aBehindY)) {
+          adj[j].push(i);
+          indeg[i]++;
+        } else if ((aBehindX || aBehindY) && !(bBehindX || bBehindY)) {
+          adj[i].push(j);
+          indeg[j]++;
+        }
+      }
+    }
+
+    const done = new Array<boolean>(n).fill(false);
+    const result: T[] = [];
+
+    for (let step = 0; step < n; step++) {
+      let bestIdx = -1;
+      for (let i = 0; i < n; i++) {
+        if (!done[i] && indeg[i] === 0) {
+          if (bestIdx === -1 || items[i].centerDepth < items[bestIdx].centerDepth) {
+            bestIdx = i;
+          }
+        }
+      }
+      if (bestIdx === -1) {
+        // Fallback cycle-breaker using geometric centerDepth
+        for (let i = 0; i < n; i++) {
+          if (!done[i]) {
+            if (bestIdx === -1 || items[i].centerDepth < items[bestIdx].centerDepth) {
+              bestIdx = i;
+            }
+          }
+        }
+      }
+      done[bestIdx] = true;
+      result.push(items[bestIdx]);
+      for (const nxt of adj[bestIdx]) {
+        indeg[nxt]--;
+      }
+    }
+
+    return result;
+  }
+
+  /**
+   * Renders ground-level flush station bays (driveable pickup staging pads, delivery roller aprons,
+   * and inductive charging plates) so AMRs pull onto stations without ever passing through 3D blocks.
+   */
+  private renderStationFloorZones(cam: CameraConfig, targets: TargetData[]) {
     const ctx = this.ctx;
-
     targets.forEach((target, idx) => {
-      const isPickup = idx < 3;
-      const p = projectPoint({ x: target.position.x, y: target.position.y }, cam);
+      const sType = target.station_type ?? (idx < 3 ? "pickup" : "delivery");
+      const isPickup = sType === "pickup";
+      const isCharging = sType === "charging";
+      const sx = target.position.x;
+      const sy = target.position.y;
+      const halfSize = Math.max(0.018, Math.min(target.radius ?? 0.018, 0.024));
 
-      const halfSize = 0.032;
-      const b0 = projectPoint({ x: target.position.x - halfSize, y: target.position.y - halfSize, z: 0 }, cam);
-      const b1 = projectPoint({ x: target.position.x + halfSize, y: target.position.y - halfSize, z: 0 }, cam);
-      const b2 = projectPoint({ x: target.position.x + halfSize, y: target.position.y + halfSize, z: 0 }, cam);
-      const b3 = projectPoint({ x: target.position.x - halfSize, y: target.position.y + halfSize, z: 0 }, cam);
+      const b0 = projectPoint({ x: sx - halfSize, y: sy - halfSize, z: 0 }, cam);
+      const b1 = projectPoint({ x: sx + halfSize, y: sy - halfSize, z: 0 }, cam);
+      const b2 = projectPoint({ x: sx + halfSize, y: sy + halfSize, z: 0 }, cam);
+      const b3 = projectPoint({ x: sx - halfSize, y: sy + halfSize, z: 0 }, cam);
 
-      // Floor Zone Outline (Distinct Pleasant Light-Themed Boundaries)
       ctx.beginPath();
       ctx.moveTo(b0.x, b0.y);
       ctx.lineTo(b1.x, b1.y);
       ctx.lineTo(b2.x, b2.y);
       ctx.lineTo(b3.x, b3.y);
       ctx.closePath();
-      ctx.fillStyle = isPickup ? "rgba(14, 165, 233, 0.07)" : "rgba(16, 185, 129, 0.07)";
+      ctx.fillStyle = isCharging ? "rgba(234, 179, 8, 0.18)" : isPickup ? "rgba(14, 165, 233, 0.14)" : "rgba(16, 185, 129, 0.16)";
       ctx.fill();
-      ctx.strokeStyle = isPickup ? "#0284c7" : "#10b981";
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = isCharging ? "#eab308" : isPickup ? "#0284c7" : "#10b981";
+      ctx.lineWidth = 1.4;
       ctx.stroke();
 
-      if (isPickup) {
-        // Distinct Inbound Pickup Station: Real Pine Pallet with Warm Cardboard Box
-        drawIsoBox(
-          ctx,
-          { x: target.position.x, y: target.position.y, z: 0 },
-          { width: 0.030, length: 0.030, height: 0.005 },
-          { top: "#d4a373", left: "#a97142", right: "#bc8a5f", stroke: "#8b5a2b" },
-          cam
-        );
-        // Staged Cargo Box (Pure warm brown cardboard, never dark)
-        drawIsoBox(
-          ctx,
-          { x: target.position.x, y: target.position.y, z: 0.005 },
-          { width: 0.022, length: 0.022, height: 0.016 },
-          { top: "#e2a567", left: "#b87c42", right: "#c88b48", stroke: "#8d5924" },
-          cam
-        );
-
-        // White shipping label on box side
-        const pLabel = projectPoint({ x: target.position.x, y: target.position.y + 0.011, z: 0.012 }, cam);
-        ctx.fillStyle = "rgba(255, 255, 255, 0.90)";
-        ctx.fillRect(pLabel.x - 3, pLabel.y - 1.5, 6, 3);
-      } else {
-        // Distinct Outbound Delivery Dock: Motorized Stainless Roller Conveyor Bed
-        drawIsoBox(
-          ctx,
-          { x: target.position.x, y: target.position.y + 0.024, z: 0 },
-          { width: 0.034, length: 0.048, height: 0.016 },
-          { top: "#f1f5f9", left: "#94a3b8", right: "#cbd5e1", stroke: "#10b981" },
-          cam
-        );
-
-        // Motorized Stainless Steel Rollers Across Conveyor Bed
-        for (let r = 0; r < 4; r++) {
-          const rOffset = -0.016 + r * 0.011;
-          const pR1 = projectPoint({ x: target.position.x - 0.013, y: target.position.y + 0.024 + rOffset, z: 0.0165 }, cam);
-          const pR2 = projectPoint({ x: target.position.x + 0.013, y: target.position.y + 0.024 + rOffset, z: 0.0165 }, cam);
+      // Inner flush metallic loading plate / roller stripes at ground level (non-obstructing)
+      if (!isCharging && !isPickup) {
+        for (let r = -1; r <= 1; r++) {
+          const ry = sy + r * halfSize * 0.45;
+          const r1 = projectPoint({ x: sx - halfSize * 0.65, y: ry, z: 0.001 }, cam);
+          const r2 = projectPoint({ x: sx + halfSize * 0.65, y: ry, z: 0.001 }, cam);
           ctx.beginPath();
-          ctx.moveTo(pR1.x, pR1.y);
-          ctx.lineTo(pR2.x, pR2.y);
-          ctx.strokeStyle = "#64748b";
-          ctx.lineWidth = 1.0;
+          ctx.moveTo(r1.x, r1.y);
+          ctx.lineTo(r2.x, r2.y);
+          ctx.strokeStyle = "rgba(16, 185, 129, 0.55)";
+          ctx.lineWidth = 1.2;
           ctx.stroke();
         }
-
-        // Delivered parcel displayed ONLY when agent has completed delivery (No continuous looping!)
-        const isDelivered = target.is_covered || (target.occupying_agents && target.occupying_agents.length > 0);
-        if (isDelivered) {
-          drawIsoBox(
-            ctx,
-            { x: target.position.x, y: target.position.y + 0.026, z: 0.017 },
-            { width: 0.018, length: 0.018, height: 0.015 },
-            { top: "#e2a567", left: "#b87c42", right: "#c88b48", stroke: "#8d5924" },
-            cam
-          );
-        }
+      } else {
+        const inner = halfSize * 0.60;
+        const i0 = projectPoint({ x: sx - inner, y: sy - inner, z: 0.001 }, cam);
+        const i1 = projectPoint({ x: sx + inner, y: sy - inner, z: 0.001 }, cam);
+        const i2 = projectPoint({ x: sx + inner, y: sy + inner, z: 0.001 }, cam);
+        const i3 = projectPoint({ x: sx - inner, y: sy + inner, z: 0.001 }, cam);
+        ctx.beginPath();
+        ctx.moveTo(i0.x, i0.y);
+        ctx.lineTo(i1.x, i1.y);
+        ctx.lineTo(i2.x, i2.y);
+        ctx.lineTo(i3.x, i3.y);
+        ctx.closePath();
+        ctx.fillStyle = isCharging ? "rgba(254, 240, 138, 0.55)" : "rgba(186, 230, 253, 0.45)";
+        ctx.fill();
       }
+    });
+  }
 
-      // Clean Light-Themed Station Floating Pill Badge (No Emojis, Elevated with Mounting Pin)
-      const bayName = isPickup ? `PICKUP 0${idx + 1}` : `DOCK 0${idx - 2}`;
-      ctx.font = "bold 7px 'JetBrains Mono', monospace";
-      const textMetrics = ctx.measureText(bayName);
-      const badgeW = textMetrics.width + 12;
-      const badgeH = 13;
+  /**
+   * Registers station labels in the overlay pipeline without placing solid 3D boxes inside drivable bay centers.
+   */
+  private collectStation3DItems(
+    cam: CameraConfig,
+    targets: TargetData[],
+    sceneItems: Array<{
+      id: string;
+      minX: number;
+      maxX: number;
+      minY: number;
+      maxY: number;
+      centerDepth: number;
+      drawGeometry: () => void;
+      drawOverlay?: () => void;
+    }>
+  ) {
+    const ctx = this.ctx;
 
-      // Project apex of the station (above pallet or conveyor)
-      const stationApexZ = isPickup ? 0.026 : 0.034;
-      const stationCenterY = isPickup ? target.position.y : target.position.y + 0.024;
-      const pStationApex = projectPoint(
-        { x: target.position.x, y: stationCenterY, z: stationApexZ },
-        cam
-      );
-      const badgeY = pStationApex.y - 16;
+    targets.forEach((target, idx) => {
+      const sType = target.station_type ?? (idx < 3 ? "pickup" : "delivery");
+      const isPickup = sType === "pickup";
+      const isCharging = sType === "charging";
+      const sx = target.position.x;
+      const sy = target.position.y;
 
-      // Clean vertical mounting stem linking station to floating badge
-      ctx.beginPath();
-      ctx.moveTo(pStationApex.x, pStationApex.y);
-      ctx.lineTo(pStationApex.x, badgeY + badgeH);
-      ctx.strokeStyle = isPickup ? "rgba(2, 132, 199, 0.40)" : "rgba(16, 185, 129, 0.40)";
-      ctx.lineWidth = 1;
-      ctx.stroke();
+      sceneItems.push({
+        id: `station_${target.id ?? idx}`,
+        minX: sx - 0.004,
+        maxX: sx + 0.004,
+        minY: sy - 0.004,
+        maxY: sy + 0.004,
+        centerDepth: projectPoint({ x: sx, y: sy, z: 0 }, cam).depth - 0.05,
+        drawGeometry: () => {
+          // Thin flush floor pad plate (z <= 0.002) so docking AMRs sit cleanly on top of the pad
+          if (isCharging) {
+            drawIsoBox(
+              ctx,
+              { x: sx, y: sy, z: 0 },
+              { width: 0.020, length: 0.020, height: 0.002 },
+              { top: "#fef08a", left: "#eab308", right: "#ca8a04", stroke: "#854d0e" },
+              cam
+            );
+          }
+        },
+        drawOverlay: () => {
+          const bayName = target.label ?? (isCharging ? `CHG` : isPickup ? `RACK ${idx + 1}` : `DOCK ${idx + 1}`);
+          ctx.font = "bold 7px 'JetBrains Mono', monospace";
+          const textMetrics = ctx.measureText(bayName);
+          const badgeW = textMetrics.width + 12;
+          const badgeH = 13;
 
-      ctx.fillStyle = "#ffffff";
-      safeRoundRect(ctx, pStationApex.x - badgeW / 2, badgeY, badgeW, badgeH, 3);
-      ctx.fill();
-      ctx.strokeStyle = isPickup ? "#0284c7" : "#10b981";
-      ctx.lineWidth = 0.9;
-      ctx.stroke();
+          const pStationApex = projectPoint({ x: sx, y: sy, z: 0.006 }, cam);
+          const badgeY = pStationApex.y - 22;
 
-      ctx.fillStyle = isPickup ? "#0369a1" : "#047857";
-      ctx.textAlign = "center";
-      ctx.fillText(bayName, pStationApex.x, badgeY + 9.5);
+          ctx.beginPath();
+          ctx.moveTo(pStationApex.x, pStationApex.y);
+          ctx.lineTo(pStationApex.x, badgeY + badgeH);
+          ctx.strokeStyle = isCharging ? "rgba(234, 179, 8, 0.45)" : isPickup ? "rgba(2, 132, 199, 0.40)" : "rgba(16, 185, 129, 0.40)";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+
+          ctx.fillStyle = "#ffffff";
+          safeRoundRect(ctx, pStationApex.x - badgeW / 2, badgeY, badgeW, badgeH, 3);
+          ctx.fill();
+          ctx.strokeStyle = isCharging ? "#eab308" : isPickup ? "#0284c7" : "#10b981";
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+
+          ctx.fillStyle = isCharging ? "#a16207" : isPickup ? "#0369a1" : "#047857";
+          ctx.textAlign = "center";
+          ctx.fillText(bayName, pStationApex.x, badgeY + 9.5);
+        },
+      });
     });
   }
 
@@ -1169,7 +1383,8 @@ export class WarehouseRenderer {
    */
   private computeCorridorWaypoints(
     pStart: { x: number; y: number },
-    pGoal: { x: number; y: number }
+    pGoal: { x: number; y: number },
+    aisles: AisleData[] = []
   ): Array<{ x: number; y: number }> {
     const dx = pGoal.x - pStart.x;
     const dy = pGoal.y - pStart.y;
@@ -1177,7 +1392,8 @@ export class WarehouseRenderer {
       return [pStart, pGoal];
     }
 
-    const crossways = [0.22, 0.42, 0.62, 0.82];
+    const horizAisles = aisles.filter((a) => a.orientation === "horizontal").map((a) => a.p1.y);
+    const crossways = horizAisles.length > 0 ? horizAisles : [0.22, 0.42, 0.62, 0.82];
     const bestY = crossways.reduce((prev, curr) =>
       Math.abs(pStart.y - curr) + Math.abs(pGoal.y - curr) * 0.4 <
       Math.abs(pStart.y - prev) + Math.abs(pGoal.y - prev) * 0.4
@@ -1194,13 +1410,14 @@ export class WarehouseRenderer {
   }
 
   /**
-   * Renders Autonomous Mobile Robots, Active Trajectories & Concentric Range Rings (Exact Reference Image Recreated)
+   * Renders AMR floor corridors, safety footprint rings, and heading arrows at ground level (z = 0).
    */
-  private renderRobotsAndRoutes(
+  private renderRobotFloorOverlays(
     cam: CameraConfig,
     agents: AgentData[],
     targets: TargetData[],
-    options: RenderOptions
+    options: RenderOptions,
+    aisles: AisleData[] = []
   ) {
     const ctx = this.ctx;
 
@@ -1215,81 +1432,51 @@ export class WarehouseRenderer {
       };
       const theme = AGENT_THEMES[idx % AGENT_THEMES.length];
       const isSelected = ag.id === options.selectedRobotId;
-
       const pScreen = projectPoint({ x: pos.x, y: pos.y, z: 0 }, cam);
 
-      // ─────────────────────────────────────────────────────────────
-      // ROUTE VISUALIZATION (Cyan / Neon-Green Dashed Route)
-      // ─────────────────────────────────────────────────────────────
       if (targets.length > 0 && ag.assigned_target !== undefined) {
         const destTarget = targets[ag.assigned_target % targets.length];
         if (destTarget) {
-          const waypoints = this.computeCorridorWaypoints(pos, destTarget.position);
+          const waypoints = this.computeCorridorWaypoints(pos, destTarget.position, aisles);
           const screenPoints = waypoints.map((wp) => projectPoint({ x: wp.x, y: wp.y, z: 0 }, cam));
 
-          // 1. Core Luminous Navigation Ribbon in Agent's Unique Color
           ctx.beginPath();
           ctx.moveTo(screenPoints[0].x, screenPoints[0].y);
           for (let i = 1; i < screenPoints.length; i++) {
             ctx.lineTo(screenPoints[i].x, screenPoints[i].y);
           }
           ctx.strokeStyle = isSelected ? theme.primary : theme.ring;
-          ctx.lineWidth = isSelected ? 2.5 : 1.7;
+          ctx.lineWidth = isSelected ? 2.2 : 1.5;
           ctx.setLineDash([5, 4]);
           ctx.stroke();
           ctx.setLineDash([]);
 
-          // 2. Circular Waypoint Nodes Along Route
           for (let i = 1; i < screenPoints.length; i++) {
             const wp = screenPoints[i];
             ctx.beginPath();
-            ctx.arc(wp.x, wp.y, 2.5, 0, Math.PI * 2);
+            ctx.arc(wp.x, wp.y, 2.2, 0, Math.PI * 2);
             ctx.fillStyle = theme.ring;
             ctx.fill();
           }
         }
       }
 
-      // ─────────────────────────────────────────────────────────────
-      // AUTONOMOUS MOBILE ROBOT (AMR) 3D MODEL & STATUS RINGS (Unique Vibrant Theme per Agent)
-      // ─────────────────────────────────────────────────────────────
-      // 1. Concentric Glowing Status Circles on Concrete Floor in Agent's Unique Color
-      const rInner = 16;
-      const rOuter = 32;
-
-      // Inner safety footprint ring
+      const rInner = 14;
+      const rOuter = 26;
       ctx.beginPath();
       ctx.ellipse(pScreen.x, pScreen.y, rInner, rInner * 0.55, 0, 0, Math.PI * 2);
       ctx.strokeStyle = isSelected ? theme.primary : theme.glow;
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1.1;
       ctx.stroke();
 
-      // Outer sensing & observation ring
       ctx.beginPath();
       ctx.ellipse(pScreen.x, pScreen.y, rOuter, rOuter * 0.55, 0, 0, Math.PI * 2);
       ctx.strokeStyle = isSelected ? theme.ring : theme.glow;
-      ctx.lineWidth = 1.0;
+      ctx.lineWidth = 0.9;
       ctx.stroke();
 
-      // 4 Quadrant Crosshair Tick Marks on Outer Ring
-      const ticks = [
-        { dx: rOuter, dy: 0 },
-        { dx: -rOuter, dy: 0 },
-        { dx: 0, dy: rOuter * 0.55 },
-        { dx: 0, dy: -rOuter * 0.55 },
-      ];
-      ctx.strokeStyle = theme.primary;
-      ctx.lineWidth = 1.1;
-      ticks.forEach((t) => {
-        ctx.beginPath();
-        ctx.moveTo(pScreen.x + t.dx * 0.85, pScreen.y + t.dy * 0.85);
-        ctx.lineTo(pScreen.x + t.dx * 1.15, pScreen.y + t.dy * 1.15);
-        ctx.stroke();
-      });
-
-      // 2. Projected Forward Estimated Route on Floor (Clean Visual Corridor in Agent's Unique Color)
-      const fwd1 = 0.024;
-      const fwd2 = 0.048;
+      const fwd1 = 0.020;
+      const fwd2 = 0.040;
       const pFwd1 = projectPoint({
         x: pos.x + Math.cos(pos.heading) * fwd1,
         y: pos.y + Math.sin(pos.heading) * fwd1,
@@ -1306,7 +1493,7 @@ export class WarehouseRenderer {
       ctx.lineTo(pFwd1.x, pFwd1.y);
       ctx.lineTo(pFwd2.x, pFwd2.y);
       ctx.strokeStyle = theme.primary;
-      ctx.lineWidth = isSelected ? 2.4 : 1.6;
+      ctx.lineWidth = isSelected ? 2.2 : 1.5;
       ctx.setLineDash([3, 2]);
       ctx.stroke();
       ctx.setLineDash([]);
@@ -1314,250 +1501,341 @@ export class WarehouseRenderer {
       const headAngle = Math.atan2(pFwd2.y - pFwd1.y, pFwd2.x - pFwd1.x);
       ctx.beginPath();
       ctx.moveTo(pFwd2.x, pFwd2.y);
-      ctx.lineTo(pFwd2.x - 4.5 * Math.cos(headAngle - 0.45), pFwd2.y - 4.5 * Math.sin(headAngle - 0.45));
+      ctx.lineTo(pFwd2.x - 4.0 * Math.cos(headAngle - 0.45), pFwd2.y - 4.0 * Math.sin(headAngle - 0.45));
       ctx.moveTo(pFwd2.x, pFwd2.y);
-      ctx.lineTo(pFwd2.x - 4.5 * Math.cos(headAngle + 0.45), pFwd2.y - 4.5 * Math.sin(headAngle + 0.45));
+      ctx.lineTo(pFwd2.x - 4.0 * Math.cos(headAngle + 0.45), pFwd2.y - 4.0 * Math.sin(headAngle + 0.45));
       ctx.strokeStyle = theme.primary;
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = 1.3;
       ctx.stroke();
-
-      // 3. Soft Contact Drop Shadow Under Robot
-      ctx.beginPath();
-      ctx.ellipse(pScreen.x, pScreen.y + 1, 14, 8, 0, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
-      ctx.fill();
-
-      // 4. Graphite Lower Bumper Base (Rounded/Cylindrical)
-      drawIsoBox(
-        ctx,
-        { x: pos.x, y: pos.y, z: 0 },
-        { width: 0.030, length: 0.032, height: 0.008 },
-        { top: theme.primary, left: "#0f172a", right: "#1e293b", stroke: theme.primary },
-        cam
-      );
-
-      // 5. Crisp Aerodynamic White Body
-      drawIsoBox(
-        ctx,
-        { x: pos.x, y: pos.y, z: 0.008 },
-        { width: 0.026, length: 0.028, height: 0.014 },
-        {
-          top: isSelected ? "#f0fdf4" : "#ffffff",
-          left: "#94a3b8",
-          right: "#cbd5e1",
-          stroke: isSelected ? theme.primary : "#64748b",
-        },
-        cam
-      );
-
-      // 6. Top Metal Superstructure / Lift Cage Frame (Reference Image)
-      drawIsoBox(
-        ctx,
-        { x: pos.x, y: pos.y, z: 0.022 },
-        { width: 0.022, length: 0.024, height: 0.006 },
-        { top: "#334155", left: "#1e293b", right: "#475569", stroke: "#0f172a" },
-        cam
-      );
-
-      // 7. Rotating Top LiDAR Puck Sensor
-      const pLidar = projectPoint({ x: pos.x, y: pos.y, z: 0.028 }, cam);
-      ctx.beginPath();
-      ctx.arc(pLidar.x, pLidar.y, 2.5, 0, Math.PI * 2);
-      ctx.fillStyle = "#0f172a";
-      ctx.fill();
-
-      // 8. Physical Cargo on Top Deck (Pure Warm Brown Cardboard)
-      if (ag.cargo_loaded) {
-        drawIsoBox(
-          ctx,
-          { x: pos.x, y: pos.y, z: 0.028 },
-          { width: 0.020, length: 0.022, height: 0.018 },
-          { top: "#e2a567", left: "#b87c42", right: "#c88b48", stroke: "#8d5924" },
-          cam
-        );
-      }
-
-      // 9. Minimal, Clean Light-Themed Identification Tag (AMR-01 .. AMR-04, Elevated & Aligned)
-      const botLabel = (ag.id || "AMR").replace("agent_", "AMR-0");
-      ctx.font = "bold 7px 'JetBrains Mono', monospace";
-      const tagMetrics = ctx.measureText(botLabel);
-      const tagW = Math.max(38, tagMetrics.width + 10);
-      const tagH = 13;
-
-      // True 3D robot apex (accounting for top deck cargo and superstructure)
-      const pApex = projectPoint(
-        { x: pos.x, y: pos.y, z: ag.cargo_loaded ? 0.050 : 0.034 },
-        cam
-      );
-      const botBadgeY = pApex.y - 14;
-
-      // Delicate vertical anchor stem
-      ctx.beginPath();
-      ctx.moveTo(pApex.x, pApex.y);
-      ctx.lineTo(pApex.x, botBadgeY + tagH);
-      ctx.strokeStyle = theme.glow;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-
-      ctx.fillStyle = "#ffffff";
-      safeRoundRect(ctx, pApex.x - tagW / 2, botBadgeY, tagW, tagH, 3);
-      ctx.fill();
-      ctx.strokeStyle = theme.primary;
-      ctx.lineWidth = 0.9;
-      ctx.stroke();
-
-      ctx.fillStyle = theme.text;
-      ctx.textAlign = "center";
-      ctx.fillText(botLabel, pApex.x, botBadgeY + 9.5);
-
-      // Selected AMR indicator: highlight the badge border with primary color
-      if (isSelected) {
-        ctx.strokeStyle = theme.primary;
-        ctx.lineWidth = 1.8;
-        safeRoundRect(ctx, pApex.x - tagW / 2 - 1, botBadgeY - 1, tagW + 2, tagH + 2, 4);
-        ctx.stroke();
-      }
     });
   }
 
   /**
-   * Renders Dynamic & Static Obstacles (Forklift FL-01 & Staged Pallet Stack - No Pedestrians)
+   * Collects proportionally sized AMR 3D chassis models & labels for depth-sorted drawing.
    */
-  private renderObstacles(cam: CameraConfig, obstacles: ObstacleData[]) {
+  private collectRobot3DItems(
+    cam: CameraConfig,
+    agents: AgentData[],
+    options: RenderOptions,
+    sceneItems: Array<{
+      id: string;
+      minX: number;
+      maxX: number;
+      minY: number;
+      maxY: number;
+      centerDepth: number;
+      drawGeometry: () => void;
+      drawOverlay?: () => void;
+    }>
+  ) {
+    const ctx = this.ctx;
+
+    agents.forEach((ag, idx) => {
+      if (options.visibilityState && options.visibilityState[ag.id] === false) return;
+
+      const pos = this.smoothPositions[ag.id] || {
+        x: ag.position?.x ?? 0.5,
+        y: ag.position?.y ?? 0.5,
+        heading: ag.heading ?? 0,
+        speed: ag.speed ?? 0,
+      };
+      const theme = AGENT_THEMES[idx % AGENT_THEMES.length];
+      const isSelected = ag.id === options.selectedRobotId;
+      const r = Math.max(0.010, Math.min(ag.radius ?? 0.014, 0.017));
+      const baseSize = r * 1.48;
+      const halfExtent = baseSize * 0.5;
+      const pScreen = projectPoint({ x: pos.x, y: pos.y, z: 0 }, cam);
+
+      sceneItems.push({
+        id: `robot_${ag.id}`,
+        minX: pos.x - halfExtent,
+        maxX: pos.x + halfExtent,
+        minY: pos.y - halfExtent,
+        maxY: pos.y + halfExtent,
+        centerDepth: pScreen.depth,
+        drawGeometry: () => {
+          ctx.beginPath();
+          ctx.ellipse(pScreen.x, pScreen.y + 1, 11, 6, 0, 0, Math.PI * 2);
+          ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
+          ctx.fill();
+
+          drawIsoBox(
+            ctx,
+            { x: pos.x, y: pos.y, z: 0 },
+            { width: baseSize, length: baseSize, height: 0.008 },
+            { top: theme.primary, left: "#0f172a", right: "#1e293b", stroke: theme.primary },
+            cam
+          );
+          drawIsoBox(
+            ctx,
+            { x: pos.x, y: pos.y, z: 0.008 },
+            { width: baseSize * 0.86, length: baseSize * 0.86, height: 0.013 },
+            {
+              top: isSelected ? "#f0fdf4" : "#ffffff",
+              left: "#94a3b8",
+              right: "#cbd5e1",
+              stroke: isSelected ? theme.primary : "#64748b",
+            },
+            cam
+          );
+          drawIsoBox(
+            ctx,
+            { x: pos.x, y: pos.y, z: 0.021 },
+            { width: baseSize * 0.72, length: baseSize * 0.72, height: 0.005 },
+            { top: "#334155", left: "#1e293b", right: "#475569", stroke: "#0f172a" },
+            cam
+          );
+
+          const pLidar = projectPoint({ x: pos.x, y: pos.y, z: 0.026 }, cam);
+          ctx.beginPath();
+          ctx.arc(pLidar.x, pLidar.y, 2.2, 0, Math.PI * 2);
+          ctx.fillStyle = "#0f172a";
+          ctx.fill();
+
+          if (ag.cargo_loaded) {
+            drawIsoBox(
+              ctx,
+              { x: pos.x, y: pos.y, z: 0.026 },
+              { width: baseSize * 0.68, length: baseSize * 0.68, height: 0.016 },
+              { top: "#e2a567", left: "#b87c42", right: "#c88b48", stroke: "#8d5924" },
+              cam
+            );
+          }
+        },
+        drawOverlay: () => {
+          const botLabel = (ag.id || "AMR").replace("agent_", "AMR-0");
+          ctx.font = "bold 7px 'JetBrains Mono', monospace";
+          const tagMetrics = ctx.measureText(botLabel);
+          const tagW = Math.max(38, tagMetrics.width + 10);
+          const tagH = 13;
+
+          const pApex = projectPoint(
+            { x: pos.x, y: pos.y, z: ag.cargo_loaded ? 0.045 : 0.031 },
+            cam
+          );
+          const botBadgeY = pApex.y - 14;
+
+          ctx.beginPath();
+          ctx.moveTo(pApex.x, pApex.y);
+          ctx.lineTo(pApex.x, botBadgeY + tagH);
+          ctx.strokeStyle = theme.glow;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+
+          ctx.fillStyle = "#ffffff";
+          safeRoundRect(ctx, pApex.x - tagW / 2, botBadgeY, tagW, tagH, 3);
+          ctx.fill();
+          ctx.strokeStyle = theme.primary;
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+
+          ctx.fillStyle = theme.text;
+          ctx.textAlign = "center";
+          ctx.fillText(botLabel, pApex.x, botBadgeY + 9.5);
+
+          if (isSelected) {
+            ctx.strokeStyle = theme.primary;
+            ctx.lineWidth = 1.8;
+            safeRoundRect(ctx, pApex.x - tagW / 2 - 1, botBadgeY - 1, tagW + 2, tagH + 2, 4);
+            ctx.stroke();
+          }
+        },
+      });
+    });
+  }
+
+  /**
+   * Collects proportionally sized Forklifts, Pallet Stacks & Closure Barriers for depth-sorted drawing.
+   */
+  private collectObstacle3DItems(
+    cam: CameraConfig,
+    obstacles: ObstacleData[],
+    sceneItems: Array<{
+      id: string;
+      minX: number;
+      maxX: number;
+      minY: number;
+      maxY: number;
+      centerDepth: number;
+      drawGeometry: () => void;
+      drawOverlay?: () => void;
+    }>
+  ) {
     const ctx = this.ctx;
 
     obstacles.forEach((obs) => {
-      const p = projectPoint({ x: obs.position.x, y: obs.position.y, z: 0 }, cam);
+      const cached = this.smoothObstacles[String(obs.id)];
+      const obsPos = cached || { x: obs.position.x, y: obs.position.y, heading: obs.heading ?? 0 };
+      const r = Math.max(0.011, Math.min(obs.radius ?? 0.016, 0.020));
+      const p = projectPoint({ x: obsPos.x, y: obsPos.y, z: 0 }, cam);
 
       if (obs.type === "forklift") {
-        // Soft Floor Contact Shadow
-        ctx.beginPath();
-        ctx.ellipse(p.x, p.y + 2, 24, 14, 0, 0, Math.PI * 2);
-        ctx.fillStyle = "rgba(0, 0, 0, 0.40)";
-        ctx.fill();
+        const heading = cached?.heading ?? obs.heading ?? 0;
+        const horizontal = Math.abs(Math.cos(heading)) >= Math.abs(Math.sin(heading));
+        const signX = Math.cos(heading) >= 0 ? 1 : -1;
+        const signY = Math.sin(heading) >= 0 ? 1 : -1;
 
-        // Forklift Counterbalance Body (Yellow & Charcoal)
-        drawIsoBox(
-          ctx,
-          { x: obs.position.x, y: obs.position.y, z: 0 },
-          { width: 0.050, length: 0.065, height: 0.028 },
-          { top: "#eab308", left: "#a16207", right: "#ca8a04", stroke: "#713f12" },
-          cam
-        );
+        const bodyW = horizontal ? r * 1.65 : r * 1.35;
+        const bodyL = horizontal ? r * 1.35 : r * 1.65;
+        const mastOffX = horizontal ? signX * r * 0.65 : 0;
+        const mastOffY = horizontal ? 0 : signY * r * 0.65;
+        const cabOffX = horizontal ? -signX * r * 0.28 : 0;
+        const cabOffY = horizontal ? 0 : -signY * r * 0.28;
 
-        // Operator Cab & Roll Cage
-        drawIsoBox(
-          ctx,
-          { x: obs.position.x, y: obs.position.y - 0.016, z: 0.008 },
-          { width: 0.044, length: 0.024, height: 0.026 },
-          { top: "#1e293b", left: "#0f172a", right: "#334155", stroke: "#020617" },
-          cam
-        );
+        sceneItems.push({
+          id: `obs_${obs.id}`,
+          minX: obsPos.x - bodyW * 0.5,
+          maxX: obsPos.x + bodyW * 0.5,
+          minY: obsPos.y - bodyL * 0.5,
+          maxY: obsPos.y + bodyL * 0.5,
+          centerDepth: p.depth,
+          drawGeometry: () => {
+            ctx.beginPath();
+            ctx.ellipse(p.x, p.y + 1.5, 16, 9, 0, 0, Math.PI * 2);
+            ctx.fillStyle = "rgba(0, 0, 0, 0.36)";
+            ctx.fill();
 
-        // Vertical Hydraulic Mast
-        drawIsoBox(
-          ctx,
-          { x: obs.position.x, y: obs.position.y + 0.028, z: 0 },
-          { width: 0.032, length: 0.009, height: 0.055 },
-          { top: "#475569", left: "#1e293b", right: "#334155", stroke: "#0f172a" },
-          cam
-        );
+            drawIsoBox(
+              ctx,
+              { x: obsPos.x, y: obsPos.y, z: 0 },
+              { width: bodyW, length: bodyL, height: 0.022 },
+              { top: "#eab308", left: "#a16207", right: "#ca8a04", stroke: "#713f12" },
+              cam
+            );
 
-        // Forklift Top Peak (hydraulic mast or roll cage)
-        const pMastTop = projectPoint(
-          { x: obs.position.x, y: obs.position.y + 0.028, z: 0.058 },
-          cam
-        );
-        const fApexY = pMastTop.y;
+            drawIsoBox(
+              ctx,
+              { x: obsPos.x + cabOffX, y: obsPos.y + cabOffY, z: 0.008 },
+              { width: bodyW * 0.55, length: bodyL * 0.55, height: 0.020 },
+              { top: "#1e293b", left: "#0f172a", right: "#334155", stroke: "#020617" },
+              cam
+            );
 
-        // Dynamically Measured Light-Themed Forklift Label
-        const fLabel = "FL-01";
-        ctx.font = "bold 7px 'JetBrains Mono', monospace";
-        const fMetrics = ctx.measureText(fLabel);
-        const fBoxW = fMetrics.width + 12;
-        const fBoxH = 13;
-        const fBadgeY = fApexY - 14;
+            drawIsoBox(
+              ctx,
+              { x: obsPos.x + mastOffX, y: obsPos.y + mastOffY, z: 0 },
+              { width: horizontal ? 0.006 : bodyW * 0.72, length: horizontal ? bodyL * 0.72 : 0.006, height: 0.044 },
+              { top: "#475569", left: "#1e293b", right: "#334155", stroke: "#0f172a" },
+              cam
+            );
+          },
+          drawOverlay: () => {
+            const pMastTop = projectPoint({ x: obsPos.x, y: obsPos.y, z: 0.046 }, cam);
+            const fLabel = obs.name || String(obs.id).toUpperCase();
+            ctx.font = "bold 7px 'JetBrains Mono', monospace";
+            const fMetrics = ctx.measureText(fLabel);
+            const fBoxW = fMetrics.width + 12;
+            const fBoxH = 13;
+            const fBadgeY = pMastTop.y - 14;
 
-        // Clean vertical anchor stem linking cab to floating badge
-        ctx.beginPath();
-        ctx.moveTo(p.x, fApexY);
-        ctx.lineTo(p.x, fBadgeY + fBoxH);
-        ctx.strokeStyle = "rgba(234, 179, 8, 0.40)";
-        ctx.lineWidth = 1;
-        ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(pMastTop.x, pMastTop.y);
+            ctx.lineTo(pMastTop.x, fBadgeY + fBoxH);
+            ctx.strokeStyle = "rgba(234, 179, 8, 0.45)";
+            ctx.lineWidth = 1;
+            ctx.stroke();
 
-        ctx.fillStyle = "#ffffff";
-        safeRoundRect(ctx, p.x - fBoxW / 2, fBadgeY, fBoxW, fBoxH, 3);
-        ctx.fill();
-        ctx.strokeStyle = "#eab308";
-        ctx.lineWidth = 0.9;
-        ctx.stroke();
+            ctx.fillStyle = "#ffffff";
+            safeRoundRect(ctx, pMastTop.x - fBoxW / 2, fBadgeY, fBoxW, fBoxH, 3);
+            ctx.fill();
+            ctx.strokeStyle = "#eab308";
+            ctx.lineWidth = 0.9;
+            ctx.stroke();
 
-        ctx.fillStyle = "#a16207";
-        ctx.textAlign = "center";
-        ctx.fillText(fLabel, p.x, fBadgeY + 9.5);
+            ctx.fillStyle = "#a16207";
+            ctx.textAlign = "center";
+            ctx.fillText(fLabel, pMastTop.x, fBadgeY + 9.5);
+          },
+        });
       } else if (obs.type === "pallet_stack") {
-        // Floor Pallet Load with 4 Stacked Boxes (Reference Image Bottom-Right)
-        ctx.beginPath();
-        ctx.ellipse(p.x, p.y + 2, 20, 11, 0, 0, Math.PI * 2);
-        ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
-        ctx.fill();
+        const palSize = r * 1.48;
+        const halfP = palSize * 0.5;
+        const subOff = palSize * 0.22;
+        const boxSize = palSize * 0.40;
+        sceneItems.push({
+          id: `obs_${obs.id}`,
+          minX: obsPos.x - halfP,
+          maxX: obsPos.x + halfP,
+          minY: obsPos.y - halfP,
+          maxY: obsPos.y + halfP,
+          centerDepth: p.depth,
+          drawGeometry: () => {
+            ctx.beginPath();
+            ctx.ellipse(p.x, p.y + 1.5, 13, 7, 0, 0, Math.PI * 2);
+            ctx.fillStyle = "rgba(0, 0, 0, 0.30)";
+            ctx.fill();
 
-        // Blue Industrial Heavy Pallet Base
-        drawIsoBox(
-          ctx,
-          { x: obs.position.x, y: obs.position.y, z: 0 },
-          { width: 0.046, length: 0.046, height: 0.006 },
-          { top: "#1d4ed8", left: "#1e40af", right: "#2563eb", stroke: "#172554" },
-          cam
-        );
+            drawIsoBox(
+              ctx,
+              { x: obsPos.x, y: obsPos.y, z: 0 },
+              { width: palSize, length: palSize, height: 0.005 },
+              { top: "#1d4ed8", left: "#1e40af", right: "#2563eb", stroke: "#172554" },
+              cam
+            );
 
-        // 4 Large Cardboard Shipping Boxes Stacked 2x2 (Warm Cardboard Brown)
-        const boxOffsets = [
-          { dx: -0.010, dy: -0.010 },
-          { dx: 0.010, dy: -0.010 },
-          { dx: -0.010, dy: 0.010 },
-          { dx: 0.010, dy: 0.010 },
-        ];
-        boxOffsets.forEach((bOff) => {
-          drawIsoBox(
-            ctx,
-            { x: obs.position.x + bOff.dx, y: obs.position.y + bOff.dy, z: 0.006 },
-            { width: 0.019, length: 0.019, height: 0.022 },
-            { top: "#e2a567", left: "#b87c42", right: "#c88b48", stroke: "#8d5924" },
-            cam
-          );
+            [
+              { dx: -subOff, dy: -subOff },
+              { dx: subOff, dy: -subOff },
+              { dx: -subOff, dy: subOff },
+              { dx: subOff, dy: subOff },
+            ].forEach((bOff) => {
+              drawIsoBox(
+                ctx,
+                { x: obsPos.x + bOff.dx, y: obsPos.y + bOff.dy, z: 0.005 },
+                { width: boxSize, length: boxSize, height: 0.017 },
+                { top: "#e2a567", left: "#b87c42", right: "#c88b48", stroke: "#8d5924" },
+                cam
+              );
+            });
+          },
         });
       } else if (obs.type === "dropped_box") {
-        // Realistic Dropped Cardboard Shipping Box in Open Aisle
-        ctx.beginPath();
-        ctx.ellipse(p.x, p.y + 1, 10, 6, 0, 0, Math.PI * 2);
-        ctx.fillStyle = "rgba(0, 0, 0, 0.28)";
-        ctx.fill();
+        const s = r * 1.30;
+        sceneItems.push({
+          id: `obs_${obs.id}`,
+          minX: obsPos.x - s * 0.5,
+          maxX: obsPos.x + s * 0.5,
+          minY: obsPos.y - s * 0.5,
+          maxY: obsPos.y + s * 0.5,
+          centerDepth: p.depth,
+          drawGeometry: () => {
+            ctx.beginPath();
+            ctx.ellipse(p.x, p.y + 1, 9, 5, 0, 0, Math.PI * 2);
+            ctx.fillStyle = "rgba(0, 0, 0, 0.28)";
+            ctx.fill();
 
-        drawIsoBox(
-          ctx,
-          { x: obs.position.x, y: obs.position.y, z: 0 },
-          { width: 0.024, length: 0.024, height: 0.016 },
-          { top: "#e2a567", left: "#b87c42", right: "#c88b48", stroke: "#8d5924" },
-          cam
-        );
-
-        // White shipping barcode sticker on top face
-        const pLabel = projectPoint({ x: obs.position.x, y: obs.position.y, z: 0.0165 }, cam);
-        ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
-        ctx.fillRect(pLabel.x - 3.5, pLabel.y - 2, 7, 4);
+            drawIsoBox(
+              ctx,
+              { x: obsPos.x, y: obsPos.y, z: 0 },
+              { width: s, length: s, height: 0.015 },
+              { top: "#e2a567", left: "#b87c42", right: "#c88b48", stroke: "#8d5924" },
+              cam
+            );
+            const pLabel = projectPoint({ x: obsPos.x, y: obsPos.y, z: 0.0155 }, cam);
+            ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+            ctx.fillRect(pLabel.x - 3, pLabel.y - 1.5, 6, 3);
+          },
+        });
       } else if (obs.type === "hazard_cone") {
-        // Safety Hazard Caution Cone
-        drawIsoBox(
-          ctx,
-          { x: obs.position.x, y: obs.position.y, z: 0 },
-          { width: 0.014, length: 0.014, height: 0.022 },
-          { top: "#f97316", left: "#ea580c", right: "#c2410c", stroke: "#7c2d12" },
-          cam
-        );
+        const s = r * 1.25;
+        sceneItems.push({
+          id: `obs_${obs.id}`,
+          minX: obsPos.x - s * 0.5,
+          maxX: obsPos.x + s * 0.5,
+          minY: obsPos.y - s * 0.5,
+          maxY: obsPos.y + s * 0.5,
+          centerDepth: p.depth,
+          drawGeometry: () => {
+            drawIsoBox(
+              ctx,
+              { x: obsPos.x, y: obsPos.y, z: 0 },
+              { width: s, length: s, height: 0.022 },
+              { top: "#f97316", left: "#ea580c", right: "#c2410c", stroke: "#7c2d12" },
+              cam
+            );
+          },
+        });
       }
-      // Note: Pedestrians completely excluded per user specification
     });
   }
 
@@ -1645,7 +1923,10 @@ export class WarehouseRenderer {
     targets: TargetData[],
     obstacles: ObstacleData[],
     commLinks: CommLinkData[],
-    options: RenderOptions
+    options: RenderOptions,
+    racks: RackData[] = [],
+    aisles: AisleData[] = [],
+    bounds: FloorBoundsData = { min_x: 0.04, max_x: 0.96, min_y: 0.04, max_y: 0.96 }
   ) {
     const ctx = this.ctx;
     const w = this.width;
@@ -1657,10 +1938,10 @@ export class WarehouseRenderer {
     ctx.fillRect(0, 0, w, h);
 
     // Facility Boundary
-    const p0 = projectPoint({ x: 0.04, y: 0.04 }, cam);
-    const p1 = projectPoint({ x: 0.96, y: 0.04 }, cam);
-    const p2 = projectPoint({ x: 0.96, y: 0.96 }, cam);
-    const p3 = projectPoint({ x: 0.04, y: 0.96 }, cam);
+    const p0 = projectPoint({ x: bounds.min_x, y: bounds.min_y }, cam);
+    const p1 = projectPoint({ x: bounds.max_x, y: bounds.min_y }, cam);
+    const p2 = projectPoint({ x: bounds.max_x, y: bounds.max_y }, cam);
+    const p3 = projectPoint({ x: bounds.min_x, y: bounds.max_y }, cam);
 
     ctx.beginPath();
     ctx.moveTo(p0.x, p0.y);
@@ -1674,90 +1955,157 @@ export class WarehouseRenderer {
     ctx.lineWidth = 2.0;
     ctx.stroke();
 
-    // 2D AGV Highway Grid Lines
-    const xLanes = [0.18, 0.34, 0.50, 0.66, 0.82];
-    const yHighways = [0.18, 0.50, 0.82];
-
-    ctx.strokeStyle = "rgba(234, 179, 8, 0.65)";
-    ctx.lineWidth = 2.5;
-    yHighways.forEach((y) => {
-      const s = projectPoint({ x: 0.12, y }, cam);
-      const e = projectPoint({ x: 0.88, y }, cam);
-      ctx.beginPath();
-      ctx.moveTo(s.x, s.y);
-      ctx.lineTo(e.x, e.y);
-      ctx.stroke();
-    });
-
-    xLanes.forEach((x) => {
-      const s = projectPoint({ x, y: 0.14 }, cam);
-      const e = projectPoint({ x, y: 0.86 }, cam);
-      ctx.beginPath();
-      ctx.moveTo(s.x, s.y);
-      ctx.lineTo(e.x, e.y);
-      ctx.stroke();
-    });
-
-    // Circular Turntables
-    xLanes.forEach((x) => {
-      yHighways.forEach((y) => {
-        const p = projectPoint({ x, y }, cam);
+    // 2D AGV Highway Grid Lines (Procedural aisles when supplied)
+    if (aisles && aisles.length > 0) {
+      ctx.strokeStyle = "rgba(234, 179, 8, 0.70)";
+      ctx.lineWidth = 2.2;
+      aisles.forEach((a) => {
+        const s = projectPoint({ x: a.p1.x, y: a.p1.y }, cam);
+        const e = projectPoint({ x: a.p2.x, y: a.p2.y }, cam);
         ctx.beginPath();
-        ctx.arc(p.x, p.y, 4.0, 0, Math.PI * 2);
-        ctx.fillStyle = "#fef08a";
-        ctx.fill();
+        ctx.moveTo(s.x, s.y);
+        ctx.lineTo(e.x, e.y);
+        ctx.stroke();
       });
-    });
+    } else {
+      const xLanes = [0.18, 0.34, 0.50, 0.66, 0.82];
+      const yHighways = [0.18, 0.50, 0.82];
 
-    // 2D Storage Rack Blocks
-    const rackCols = [0.26, 0.42, 0.58, 0.74];
-    rackCols.forEach((x, colIdx) => {
-      // North Racks
-      const nTop = projectPoint({ x: x - 0.03, y: 0.28 - 0.06 }, cam);
-      const nBot = projectPoint({ x: x + 0.03, y: 0.28 + 0.06 }, cam);
-      ctx.fillStyle = "#1e293b";
-      ctx.fillRect(nTop.x, nTop.y, nBot.x - nTop.x, nBot.y - nTop.y);
-      ctx.strokeStyle = "#ea580c";
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(nTop.x, nTop.y, nBot.x - nTop.x, nBot.y - nTop.y);
+      ctx.strokeStyle = "rgba(234, 179, 8, 0.65)";
+      ctx.lineWidth = 2.5;
+      yHighways.forEach((y) => {
+        const s = projectPoint({ x: 0.12, y }, cam);
+        const e = projectPoint({ x: 0.88, y }, cam);
+        ctx.beginPath();
+        ctx.moveTo(s.x, s.y);
+        ctx.lineTo(e.x, e.y);
+        ctx.stroke();
+      });
 
-      // South Racks
-      const sTop = projectPoint({ x: x - 0.03, y: 0.68 - 0.06 }, cam);
-      const sBot = projectPoint({ x: x + 0.03, y: 0.68 + 0.06 }, cam);
-      ctx.fillStyle = "#1e293b";
-      ctx.fillRect(sTop.x, sTop.y, sBot.x - sTop.x, sBot.y - sTop.y);
-      ctx.strokeStyle = "#ea580c";
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(sTop.x, sTop.y, sBot.x - sTop.x, sBot.y - sTop.y);
+      xLanes.forEach((x) => {
+        const s = projectPoint({ x, y: 0.14 }, cam);
+        const e = projectPoint({ x, y: 0.86 }, cam);
+        ctx.beginPath();
+        ctx.moveTo(s.x, s.y);
+        ctx.lineTo(e.x, e.y);
+        ctx.stroke();
+      });
 
-      // Aisle Text
-      const aisleP = projectPoint({ x, y: 0.48 }, cam);
-      ctx.fillStyle = "#94a3b8";
-      ctx.font = "bold 9px 'JetBrains Mono', monospace";
+      // Circular Turntables
+      xLanes.forEach((x) => {
+        yHighways.forEach((y) => {
+          const p = projectPoint({ x, y }, cam);
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 4.0, 0, Math.PI * 2);
+          ctx.fillStyle = "#fef08a";
+          ctx.fill();
+        });
+      });
+    }
+
+    // 2D Storage Rack Blocks (Procedural when supplied, fallback to default grid)
+    if (racks && racks.length > 0) {
+      racks.forEach((rk) => {
+        const p0 = projectPoint({ x: rk.cx_norm - rk.w_norm * 0.5, y: rk.cy_norm - rk.h_norm * 0.5 }, cam);
+        const p1 = projectPoint({ x: rk.cx_norm + rk.w_norm * 0.5, y: rk.cy_norm + rk.h_norm * 0.5 }, cam);
+        ctx.fillStyle = "#1e293b";
+        ctx.fillRect(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y);
+        ctx.strokeStyle = "#ea580c";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y);
+      });
+    } else {
+      const rackCols = [0.26, 0.42, 0.58, 0.74];
+      rackCols.forEach((x, colIdx) => {
+        // North Racks
+        const nTop = projectPoint({ x: x - 0.03, y: 0.28 - 0.06 }, cam);
+        const nBot = projectPoint({ x: x + 0.03, y: 0.28 + 0.06 }, cam);
+        ctx.fillStyle = "#1e293b";
+        ctx.fillRect(nTop.x, nTop.y, nBot.x - nTop.x, nBot.y - nTop.y);
+        ctx.strokeStyle = "#ea580c";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(nTop.x, nTop.y, nBot.x - nTop.x, nBot.y - nTop.y);
+
+        // South Racks
+        const sTop = projectPoint({ x: x - 0.03, y: 0.68 - 0.06 }, cam);
+        const sBot = projectPoint({ x: x + 0.03, y: 0.68 + 0.06 }, cam);
+        ctx.fillStyle = "#1e293b";
+        ctx.fillRect(sTop.x, sTop.y, sBot.x - sTop.x, sBot.y - sTop.y);
+        ctx.strokeStyle = "#ea580c";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(sTop.x, sTop.y, sBot.x - sTop.x, sBot.y - sTop.y);
+
+        // Aisle Text
+        const aisleP = projectPoint({ x, y: 0.48 }, cam);
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = "bold 9px 'JetBrains Mono', monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(`AISLE ${String.fromCharCode(65 + colIdx)}`, aisleP.x, aisleP.y);
+      });
+    }
+
+    // 2D Station Pads (Pickup, Delivery, Charging)
+    targets.forEach((st, idx) => {
+      const sType = st.station_type ?? (idx < 3 ? "pickup" : "delivery");
+      const p = projectPoint({ x: st.position.x, y: st.position.y }, cam);
+      const half = Math.max(0.015, st.radius ?? 0.018);
+      const q0 = projectPoint({ x: st.position.x - half, y: st.position.y - half }, cam);
+      const q1 = projectPoint({ x: st.position.x + half, y: st.position.y + half }, cam);
+      const color = sType === "charging" ? "#eab308" : sType === "pickup" ? "#38bdf8" : "#10b981";
+      ctx.fillStyle = sType === "charging" ? "rgba(234, 179, 8, 0.16)" : sType === "pickup" ? "rgba(56, 189, 248, 0.16)" : "rgba(16, 185, 129, 0.16)";
+      ctx.fillRect(q0.x, q0.y, q1.x - q0.x, q1.y - q0.y);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(q0.x, q0.y, q1.x - q0.x, q1.y - q0.y);
+      ctx.fillStyle = color;
+      ctx.font = "bold 7px 'JetBrains Mono', monospace";
       ctx.textAlign = "center";
-      ctx.fillText(`AISLE ${String.fromCharCode(65 + colIdx)}`, aisleP.x, aisleP.y);
+      ctx.fillText(st.label || sType.toUpperCase(), p.x, q0.y - 3);
     });
 
-    // 2D AMRs
+    // 2D Forklifts & Obstacles (world-radius proportional)
+    obstacles.forEach((obs) => {
+      const obsPos = this.smoothObstacles[String(obs.id)] || obs.position;
+      const p = projectPoint({ x: obsPos.x, y: obsPos.y }, cam);
+      const rWorld = Math.max(0.010, obs.radius ?? (obs.type === "forklift" ? 0.016 : 0.013));
+      const pxRad = Math.max(5, Math.abs(projectPoint({ x: obsPos.x + rWorld, y: obsPos.y }, cam).x - p.x));
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, pxRad, 0, Math.PI * 2);
+      ctx.fillStyle = obs.type === "forklift" ? "#eab308" : "#f97316";
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      if (obs.type === "forklift") {
+        ctx.fillStyle = "#fde047";
+        ctx.font = "bold 8px 'JetBrains Mono', monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(obs.name || "FL", p.x, p.y - pxRad - 4);
+      }
+    });
+
+    // 2D AMRs (world-radius proportional)
     agents.forEach((ag, idx) => {
       const pos = this.smoothPositions[ag.id] || ag.position;
       const p = projectPoint({ x: pos.x, y: pos.y }, cam);
       const theme = AGENT_THEMES[idx % AGENT_THEMES.length];
       const isSelected = ag.id === options.selectedRobotId;
+      const rWorld = Math.max(0.010, ag.radius ?? 0.014);
+      const pxRad = Math.max(5, Math.abs(projectPoint({ x: pos.x + rWorld, y: pos.y }, cam).x - p.x));
 
       ctx.beginPath();
-      ctx.arc(p.x, p.y, isSelected ? 11 : 9, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, isSelected ? pxRad + 1.5 : pxRad, 0, Math.PI * 2);
       ctx.fillStyle = "#ffffff";
       ctx.fill();
       ctx.strokeStyle = theme.primary;
-      ctx.lineWidth = isSelected ? 3.0 : 2.0;
+      ctx.lineWidth = isSelected ? 2.8 : 2.0;
       ctx.stroke();
 
       // Heading pointer needle
       const heading = (pos as any).heading ?? 0;
       ctx.beginPath();
       ctx.moveTo(p.x, p.y);
-      ctx.lineTo(p.x + Math.cos(heading) * 14, p.y + Math.sin(heading) * 14);
+      ctx.lineTo(p.x + Math.cos(heading) * (pxRad + 5), p.y + Math.sin(heading) * (pxRad + 5));
       ctx.strokeStyle = "#10b981";
       ctx.lineWidth = 2.0;
       ctx.stroke();
@@ -1765,7 +2113,7 @@ export class WarehouseRenderer {
       ctx.fillStyle = "#ffffff";
       ctx.font = "bold 8px 'JetBrains Mono', monospace";
       ctx.textAlign = "center";
-      ctx.fillText(`AMR 0${idx + 1}`, p.x, p.y - 14);
+      ctx.fillText(`AMR 0${idx + 1}`, p.x, p.y - pxRad - 5);
     });
 
     // Top Header Banner in CAD Mode

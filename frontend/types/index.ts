@@ -9,6 +9,7 @@ export interface AgentData {
   raw_pos: [number, number];
   velocity: [number, number];
   heading?: number;
+  lidar?: number[];
   battery?: number;
   cargo_loaded?: boolean;
   assigned_target?: number;
@@ -16,9 +17,17 @@ export interface AgentData {
   speed: number;
   collisions: {
     agents: string[];
-    obstacles: number[];
+    obstacles: Array<number | string>;
   };
   reward: number;
+  r2c?: {
+    gate_prob?: number;
+    k?: number;
+    risk?: number;
+    mean_aoi_ms?: number;
+    mean_uncertainty?: number;
+    mean_link_rel?: number;
+  };
   communication: {
     sent: boolean;
     bytes: number;
@@ -48,6 +57,9 @@ export interface AgentData {
 
 export interface TargetData {
   id: number;
+  station_id?: string;
+  station_type?: string;
+  label?: string;
   position: Position;
   radius: number;
   is_covered: boolean;
@@ -62,6 +74,47 @@ export interface ObstacleData {
   is_dynamic: boolean;
   velocity?: [number, number];
   type?: string;
+  name?: string;
+  heading?: number;
+}
+
+export interface AisleData {
+  id: string;
+  p1: Position;
+  p2: Position;
+  orientation: string;
+}
+
+export interface RackData {
+  id: string;
+  cx_norm: number;
+  cy_norm: number;
+  w_norm: number;
+  h_norm: number;
+  orientation: string;
+}
+
+export interface StationData {
+  id: string;
+  station_type: string;
+  label: string;
+  position: Position;
+  radius: number;
+}
+
+export interface ChannelStats {
+  attempted_messages: number;
+  attempted_bytes: number;
+  delivered_messages: number;
+  delivered_bytes: number;
+  dropped_channel_messages: number;
+  dropped_queue_messages: number;
+  dropped_range_messages: number;
+  expired_messages: number;
+  out_of_order_messages: number;
+  packet_delivery_ratio: number;
+  mean_latency_ms: number;
+  mean_aoi_ms: number;
 }
 
 export interface CommLinkData {
@@ -70,6 +123,16 @@ export interface CommLinkData {
   from: Position;
   to: Position;
   bytes: number;
+  status?: string;
+  latency_ms?: number;
+  link_reliability?: number;
+}
+
+export interface FloorBoundsData {
+  min_x: number;
+  max_x: number;
+  min_y: number;
+  max_y: number;
 }
 
 export interface SimulationFrame {
@@ -77,11 +140,23 @@ export interface SimulationFrame {
   max_steps: number;
   world_bounds: number;
   all_targets_covered: boolean;
+  layout_seed?: number;
+  layout_preset?: string;
+  policy_mode?: string;
+  algorithm?: string;
+  checkpoint_path?: string | null;
+  floor_bounds?: FloorBoundsData;
+  racks?: RackData[];
+  aisles?: AisleData[];
+  stations?: StationData[];
+  channel_stats?: ChannelStats;
   stats: {
     total_collisions: number;
+    total_near_misses?: number;
     total_messages: number;
     total_bytes: number;
     completed_orders?: number;
+    pending_orders?: number;
   };
   agents: AgentData[];
   targets: TargetData[];
@@ -91,6 +166,13 @@ export interface SimulationFrame {
 
 export interface SimulationStartRequest {
   algorithm: string;
+  policy_mode?: string;
+  checkpoint_id?: number | null;
+  checkpoint_path?: string | null;
+  layout_preset?: string;
+  channel_mode?: string;
+  packet_drop_prob?: number;
+  delay_ms?: number;
   num_agents?: number;
   num_targets?: number;
   num_obstacles?: number;
@@ -105,10 +187,16 @@ export interface SimulationState {
   current_step: number;
   max_steps: number;
   algorithm: string;
+  policy_mode?: string;
+  checkpoint_id?: number | null;
+  checkpoint_path?: string | null;
+  layout_seed?: number;
+  layout_preset?: string;
   num_agents: number;
   total_collisions: number;
   total_messages: number;
   total_bytes: number;
+  completed_orders?: number;
   all_targets_covered: boolean;
 }
 

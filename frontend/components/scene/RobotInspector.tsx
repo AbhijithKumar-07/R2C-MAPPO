@@ -6,8 +6,8 @@ import {
   Box,
   Radio,
   Navigation,
-  ShieldCheck,
-  CheckCircle2,
+  ShieldAlert,
+  Clock,
 } from "lucide-react";
 import { AgentData } from "@/types";
 
@@ -24,32 +24,43 @@ export function RobotInspector({
   agent,
   allAgents = [],
 }: RobotInspectorProps) {
-  // Format real-time parameters with safe fallbacks
   const robotIndex = selectedRobotId.startsWith("agent_")
     ? parseInt(selectedRobotId.replace("agent_", ""), 10)
     : 0;
+  const robotName = `AMR-${String(robotIndex + 1).padStart(2, "0")}`;
 
-  const robotName = `AMR-0${robotIndex + 1}`;
-
-  const posX = (agent?.position?.x ? agent.position.x * 24 : 12.42).toFixed(2);
-  const posY = (agent?.position?.y ? agent.position.y * 18 : 4.85).toFixed(2);
-  const headingDeg = (agent?.heading !== undefined ? (agent.heading * 180) / Math.PI : 98.8).toFixed(1);
-  const speedVal = (agent?.speed !== undefined ? agent.speed : 1.2).toFixed(2);
-  const batteryPct = agent?.battery !== undefined ? Math.round(agent.battery) : 85;
+  const posX = agent?.raw_pos ? agent.raw_pos[0].toFixed(2) : (agent?.position?.x ?? 0).toFixed(2);
+  const posY = agent?.raw_pos ? agent.raw_pos[1].toFixed(2) : (agent?.position?.y ?? 0).toFixed(2);
+  const headingDeg = agent?.heading !== undefined ? ((agent.heading * 180) / Math.PI).toFixed(1) : "0.0";
+  const speedVal = agent?.speed !== undefined ? agent.speed.toFixed(3) : "0.000";
+  const batteryPct = agent?.battery !== undefined ? Math.round(agent.battery) : 100;
   const isTransmitting = agent?.communication?.sent ?? false;
   const cargoLoaded = agent?.cargo_loaded ?? false;
 
-  // Dynamic Mission telemetry
   const mission = agent?.mission;
-  const orderId = mission?.order_id ?? 1084;
-  const taskPhase = mission?.phase ?? (cargoLoaded ? "DELIVER" : "PICKUP");
-  const targetStation = taskPhase === "PICKUP" ? `RACK A-0${robotIndex + 1}` : `DOCK 0${(robotIndex % 3) + 1}`;
+  const orderId = mission?.order_id ?? "--";
+  const taskPhase = mission?.phase ?? "IDLE";
+  const targetStation = mission?.cargo_loaded
+    ? (mission as any)?.delivery_station_id ?? "DOCK"
+    : (mission as any)?.pickup_station_id ?? "RACK";
+
+  const r2c = agent?.r2c;
+  const gateProb = r2c?.gate_prob ?? (isTransmitting ? 1.0 : 0.0);
+  const riskScore = r2c?.risk ?? 0.0;
+  const meanAoiMs = r2c?.mean_aoi_ms ?? 0.0;
+  const meanUnc = r2c?.mean_uncertainty ?? 0.0;
+  const meanRel = r2c?.mean_link_rel ?? 1.0;
+  const kSelected = r2c?.k ?? (agent?.communication?.recipients?.length ?? 0);
+  const totalAgentColls =
+    (agent?.collisions?.agents?.length ?? 0) + (agent?.collisions?.obstacles?.length ?? 0);
+
+  const fleetIds =
+    allAgents.length > 0
+      ? allAgents.map((a) => a.id)
+      : ["agent_0", "agent_1", "agent_2", "agent_3"];
 
   return (
     <aside className="w-full h-full bg-white flex flex-col select-none text-slate-800 overflow-y-auto">
-      {/* ───────────────────────────────────────────────────────────── */}
-      {/* 1. TOP HEADER                                                 */}
-      {/* ───────────────────────────────────────────────────────────── */}
       <div className="p-4 border-b border-slate-200/80 flex items-center justify-between bg-white">
         <div className="flex items-center gap-2.5">
           <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shadow-xs" />
@@ -62,17 +73,14 @@ export function RobotInspector({
         </span>
       </div>
 
-      {/* ───────────────────────────────────────────────────────────── */}
-      {/* 2. FLEET UNIT SELECTOR                                         */}
-      {/* ───────────────────────────────────────────────────────────── */}
+      {/* Variable Fleet Unit Selector */}
       <div className="p-3.5 border-b border-slate-200/80 bg-slate-50/50">
         <div className="text-[11px] font-medium text-slate-500 mb-2 flex items-center justify-between">
-          <span>Active Fleet Unit</span>
+          <span>Active Fleet ({fleetIds.length} Units)</span>
           <span className="text-blue-700 font-semibold">{robotName}</span>
         </div>
         <div className="grid grid-cols-4 gap-1.5">
-          {[0, 1, 2, 3].map((idx) => {
-            const id = `agent_${idx}`;
+          {fleetIds.map((id, idx) => {
             const isSelected = selectedRobotId === id;
             return (
               <button
@@ -84,60 +92,48 @@ export function RobotInspector({
                     : "bg-white text-slate-700 border-slate-200/80 hover:bg-slate-100 hover:text-slate-900"
                 }`}
               >
-                AMR-0{idx + 1}
+                AMR-{String(idx + 1).padStart(2, "0")}
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* ───────────────────────────────────────────────────────────── */}
-      {/* 3. TELEMETRY SECTIONS (Curved Cards)                          */}
-      {/* ───────────────────────────────────────────────────────────── */}
       <div className="p-4 space-y-3.5 text-xs">
-        {/* Power & Battery */}
         <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200/70 space-y-2.5 shadow-xs">
           <div className="flex items-center justify-between">
             <span className="text-slate-700 font-medium flex items-center gap-1.5">
               <Battery className="w-4 h-4 text-emerald-600" />
               <span>Battery Pack</span>
             </span>
-            <div className="flex items-center gap-1.5">
-              <span className="text-[11px] text-slate-400">24.8V</span>
-              <span className="font-semibold text-emerald-700">{batteryPct}%</span>
-            </div>
+            <span className="font-semibold text-emerald-700">{batteryPct}%</span>
           </div>
           <div className="w-full bg-slate-200/80 h-2 rounded-full overflow-hidden">
             <div
               className={`h-full rounded-full transition-all duration-300 ${
-                batteryPct > 40
-                  ? "bg-emerald-500"
-                  : batteryPct > 20
-                  ? "bg-amber-500"
-                  : "bg-red-500"
+                batteryPct > 40 ? "bg-emerald-500" : batteryPct > 20 ? "bg-amber-500" : "bg-red-500"
               }`}
               style={{ width: `${batteryPct}%` }}
             />
           </div>
         </div>
 
-        {/* Kinematics & Position */}
         <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200/70 space-y-2.5 shadow-xs">
           <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
             <Navigation className="w-3.5 h-3.5 text-blue-600" />
-            <span>Kinematics & Spatial Position</span>
+            <span>Kinematics &amp; Position</span>
           </div>
           <div className="grid grid-cols-2 gap-2 text-xs">
             <div className="bg-white p-2.5 rounded-xl border border-slate-200/70 shadow-xs">
-              <span className="text-slate-400 block text-[10px] font-medium">COORDINATES</span>
+              <span className="text-slate-400 block text-[10px] font-medium">WORLD COORDS</span>
               <span className="font-semibold text-slate-900 mt-0.5 block">
-                {posX}m, {posY}m
+                {posX}, {posY}
               </span>
             </div>
             <div className="bg-white p-2.5 rounded-xl border border-slate-200/70 shadow-xs">
-              <span className="text-slate-400 block text-[10px] font-medium">FORWARD SPEED</span>
+              <span className="text-slate-400 block text-[10px] font-medium">SPEED</span>
               <span className="font-semibold text-slate-900 mt-0.5 block">
-                {speedVal} m/s
+                {speedVal} u/step
               </span>
             </div>
             <div className="bg-white p-2.5 rounded-xl border border-slate-200/70 col-span-2 flex items-center justify-between shadow-xs">
@@ -149,7 +145,6 @@ export function RobotInspector({
           </div>
         </div>
 
-        {/* Logistics Mission */}
         <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200/70 space-y-2.5 shadow-xs">
           <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
             <Box className="w-3.5 h-3.5 text-amber-600" />
@@ -162,60 +157,71 @@ export function RobotInspector({
             </div>
             <div className="flex justify-between py-1 border-b border-slate-200/60">
               <span className="text-slate-500">Target Station:</span>
-              <span className="font-semibold text-blue-700">{targetStation}</span>
+              <span className="font-semibold text-blue-700 uppercase">{targetStation}</span>
             </div>
             <div className="flex justify-between py-1 border-b border-slate-200/60">
               <span className="text-slate-500">Fulfillment Phase:</span>
-              <span
-                className={`px-2.5 py-0.5 rounded-full text-[10px] font-medium ${
-                  taskPhase === "PICKUP"
-                    ? "bg-amber-50 text-amber-800 border border-amber-200/80 shadow-xs"
-                    : "bg-emerald-50 text-emerald-800 border border-emerald-200/80 shadow-xs"
-                }`}
-              >
-                {taskPhase === "PICKUP" ? "En Route (Pickup)" : "En Route (Delivery)"}
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-50 text-amber-800 border border-amber-200/80">
+                {taskPhase}
               </span>
             </div>
             <div className="flex justify-between py-1">
               <span className="text-slate-500">Top-Deck Cargo:</span>
               <span className="font-medium text-slate-800">
-                {cargoLoaded ? "Loaded Cardboard Carton" : "Empty Platform"}
+                {cargoLoaded ? "Loaded Carton" : "Empty Platform"}
               </span>
             </div>
           </div>
         </div>
 
-        {/* Comm-MAPPO Selective Attention */}
+        {/* R2C-MAPPO Communication, Risk & AoI Telemetry */}
         <div className="p-4 rounded-2xl bg-blue-50/40 border border-blue-200/60 space-y-2.5 shadow-xs">
           <div className="text-xs font-semibold text-blue-900 flex items-center gap-1.5">
             <Radio className="w-3.5 h-3.5 text-blue-600" />
-            <span>Comm-MAPPO Selective Attention</span>
+            <span>R2C-MAPPO Link &amp; AoI State</span>
           </div>
 
           <div className="space-y-2 text-xs">
             <div className="p-2.5 rounded-xl bg-white border border-blue-200/60 shadow-xs">
               <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-500 font-medium">Gating Confidence</span>
-                <span className="text-blue-700 font-semibold">p = 0.92 &gt; τ = 0.50</span>
+                <span className="text-slate-500 font-medium">Trigger Probability</span>
+                <span className="text-blue-700 font-semibold">p = {gateProb.toFixed(2)}</span>
               </div>
               <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
-                <div className="h-full bg-blue-600 rounded-full" style={{ width: "92%" }} />
+                <div
+                  className="h-full bg-blue-600 rounded-full transition-all"
+                  style={{ width: `${Math.round(gateProb * 100)}%` }}
+                />
               </div>
             </div>
 
             <div className="flex justify-between py-1 border-b border-blue-200/40">
-              <span className="text-slate-600">RF Channel:</span>
-              <span className="font-semibold text-emerald-700">
-                {isTransmitting ? "Transmitting (Top-1)" : "Silent (Conserved)"}
+              <span className="text-slate-600 flex items-center gap-1">
+                <ShieldAlert className="w-3 h-3 text-amber-600" /> Interaction Risk:
+              </span>
+              <span className="font-semibold text-slate-900">{riskScore.toFixed(3)}</span>
+            </div>
+            <div className="flex justify-between py-1 border-b border-blue-200/40">
+              <span className="text-slate-600">Selected Recipients (K):</span>
+              <span className="font-semibold text-blue-700">
+                {isTransmitting ? `${kSelected} (${agent?.communication?.recipients?.join(", ")})` : "0 (Silent)"}
               </span>
             </div>
             <div className="flex justify-between py-1 border-b border-blue-200/40">
-              <span className="text-slate-600">Bandwidth Saved:</span>
-              <span className="font-semibold text-blue-700">~68.4%</span>
+              <span className="text-slate-600 flex items-center gap-1">
+                <Clock className="w-3 h-3 text-blue-600" /> Mean Cache AoI:
+              </span>
+              <span className="font-semibold text-slate-900">{meanAoiMs.toFixed(0)} ms (σ={meanUnc.toFixed(2)})</span>
+            </div>
+            <div className="flex justify-between py-1 border-b border-blue-200/40">
+              <span className="text-slate-600">Causal Link Reliability:</span>
+              <span className="font-semibold text-emerald-700">{(meanRel * 100).toFixed(1)}%</span>
             </div>
             <div className="flex justify-between py-1">
-              <span className="text-slate-600">Safety Status:</span>
-              <span className="font-semibold text-emerald-700">0 Collisions</span>
+              <span className="text-slate-600">Step Collisions:</span>
+              <span className={`font-semibold ${totalAgentColls > 0 ? "text-red-600" : "text-emerald-700"}`}>
+                {totalAgentColls}
+              </span>
             </div>
           </div>
         </div>

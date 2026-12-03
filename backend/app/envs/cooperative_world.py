@@ -392,9 +392,23 @@ class CooperativeWorld2D:
             rel_agent = (other.pos - agent.pos) / (2.0 * self.config.world_bounds)
             obs_parts.append(rel_agent.astype(np.float32))
 
-        # Obstacles observation
-        obs_parts.append(np.zeros(4, dtype=np.float32))
-        obs_parts.append(np.ones(self.config.lidar_num_rays, dtype=np.float32))
+        # Obstacles observation: nearest obstacle relative position (2) + velocity (2)
+        if self.obstacles:
+            nearest_obs = min(
+                self.obstacles,
+                key=lambda o: float(np.linalg.norm(o.pos - agent.pos))
+            )
+            rel_obs = (nearest_obs.pos - agent.pos) / (2.0 * self.config.world_bounds)
+            obs_speed_scale = max(self.config.dynamic_obstacle_speed, 1e-6)
+            rel_obs_vel = (nearest_obs.vel / obs_speed_scale) if nearest_obs.is_dynamic else np.zeros(2, dtype=np.float32)
+            obs_parts.append(np.clip(rel_obs, -1.0, 1.0).astype(np.float32))
+            obs_parts.append(np.clip(rel_obs_vel, -1.0, 1.0).astype(np.float32))
+        else:
+            obs_parts.append(np.zeros(4, dtype=np.float32))
+
+        # True 8-ray geometric LiDAR scan (normalized [0, 1] across lidar_range)
+        lidar_readings = self.compute_lidar(agent)
+        obs_parts.append(lidar_readings)
 
         if other_agents:
             min_mate_dist = min(np.linalg.norm(agent.pos - other.pos) for other in other_agents)
@@ -403,14 +417,94 @@ class CooperativeWorld2D:
             min_mate_dist = 2.0
             collision_warning = 0.0
 
+        min_lidar_dist = float(np.min(lidar_readings)) if len(lidar_readings) > 0 else 1.0
         coord_features = np.array([
             min_mate_dist / (2.0 * self.config.world_bounds),
             collision_warning,
-            0.0
+            min_lidar_dist
         ], dtype=np.float32)
         obs_parts.append(coord_features)
 
         return np.concatenate(obs_parts)
+
+    @staticmethod
+    def _ray_circle_intersect(
+        origin: np.ndarray,
+        direction: np.ndarray,
+        center: np.ndarray,
+        radius: float,
+        max_range: float
+    ) -> float:
+        """Returns exact distance along unit ray to circle surface, or max_range if no hit."""
+        oc = origin - center
+        c_coef = float(np.dot(oc, oc) - radius * radius)
+        if c_coef <= 0.0:
+            return 0.0
+        b_coef = float(np.dot(oc, direction))
+        disc = b_coef * b_coef - c_coef
+        if disc < 0.0:
+            return max_range
+        t = -b_coef - float(np.sqrt(disc))
+        if 0.0 <= t < max_range:
+            return t
+        return max_range
+
+    def compute_lidar(self, agent: AgentState) -> np.ndarray:
+        """
+        Casts `lidar_num_rays` evenly spaced rays in the agent's local frame (360 deg)
+        against warehouse walls, all obstacles, and peer agents.
+        Returns normalized distances in [0.0, 1.0].
+        """
+        num_rays = max(int(self.config.lidar_num_rays), 1)
+        max_range = float(self.config.lidar_range)
+        bounds = float(self.config.world_bounds)
+        origin = agent.pos
+
+        angles = agent.heading + np.linspace(0.0, 2.0 * np.pi, num_rays, endpoint=False)
+        readings = np.ones(num_rays, dtype=np.float32)
+
+        for idx, angle in enumerate(angles):
+            dx = float(np.cos(angle))
+            dy = float(np.sin(angle))
+            direction = np.array([dx, dy], dtype=np.float32)
+            min_dist = max_range
+
+            # 1. Warehouse perimeter walls (x = +/- bounds, y = +/- bounds)
+            if dx > 1e-8:
+                t_wall = (bounds - float(origin[0])) / dx
+                if 0.0 <= t_wall < min_dist:
+                    min_dist = t_wall
+            elif dx < -1e-8:
+                t_wall = (-bounds - float(origin[0])) / dx
+                if 0.0 <= t_wall < min_dist:
+                    min_dist = t_wall
+
+            if dy > 1e-8:
+                t_wall = (bounds - float(origin[1])) / dy
+                if 0.0 <= t_wall < min_dist:
+                    min_dist = t_wall
+            elif dy < -1e-8:
+                t_wall = (-bounds - float(origin[1])) / dy
+                if 0.0 <= t_wall < min_dist:
+                    min_dist = t_wall
+
+            # 2. Static & dynamic obstacles
+            for obs in self.obstacles:
+                t_obs = self._ray_circle_intersect(origin, direction, obs.pos, obs.radius, min_dist)
+                if t_obs < min_dist:
+                    min_dist = t_obs
+
+            # 3. Peer agents
+            for other_id, other in self.agents.items():
+                if other_id == agent.id:
+                    continue
+                t_agent = self._ray_circle_intersect(origin, direction, other.pos, other.radius, min_dist)
+                if t_agent < min_dist:
+                    min_dist = t_agent
+
+            readings[idx] = np.clip(min_dist / max_range, 0.0, 1.0)
+
+        return readings
 
     def get_global_state(self) -> np.ndarray:
         state_parts: List[np.ndarray] = []

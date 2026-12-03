@@ -1,0 +1,349 @@
+"""
+Headless Reproducible MARL Trainer for R2C-MAPPO and Baselines.
+Runs completely independently of FastAPI, WebSockets, and the frontend.
+Supports vectorized rollouts, channel simulation, validation checkpointing,
+resume from checkpoint, and JSON/CSV artifact logging.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+import hashlib
+import json
+import time
+import numpy as np
+import torch
+
+from backend.app.communication.channel import StochasticChannelSimulator
+from backend.app.communication.link_model import ChannelConfig
+from backend.app.communication.message_cache import AoIMessageCache
+from backend.app.envs.layout_generator import TRAIN_LAYOUT_SEEDS, VAL_LAYOUT_SEEDS
+from backend.app.envs.warehouse_env import WarehouseConfig, WarehouseEnv, WarehouseRewardConfig
+from backend.app.envs.wrappers import VectorizedWarehouseEnv
+from backend.app.rl.common.masked_buffer import MaskedMultiAgentRolloutBuffer
+from backend.app.rl.r2c.r2c_mappo import R2CConfig, R2CMAPPOPolicy
+
+
+@dataclass
+class TrainRunConfig:
+    experiment_name: str = "r2c_mappo_pilot"
+    algorithm: str = "r2c_mappo"
+    seed: int = 42
+    total_env_steps: int = 20000
+    num_envs: int = 4
+    rollout_steps: int = 64
+    eval_interval_updates: int = 5
+    eval_episodes: int = 6
+    checkpoint_interval_updates: int = 10
+    output_dir: str = "artifacts/runs/default"
+    resume_from: Optional[str] = None
+
+    warehouse: WarehouseConfig = field(default_factory=WarehouseConfig)
+    reward: WarehouseRewardConfig = field(default_factory=WarehouseRewardConfig)
+    channel: ChannelConfig = field(default_factory=ChannelConfig)
+    r2c_overrides: Dict[str, Any] = field(default_factory=dict)
+
+    def config_hash(self) -> str:
+        raw = json.dumps(asdict(self), sort_keys=True, default=str)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def build_policy_for_run(cfg: TrainRunConfig, obs_dim: int, state_dim: int, device: torch.device) -> R2CMAPPOPolicy:
+    if cfg.resume_from:
+        return R2CMAPPOPolicy.load_checkpoint(Path(cfg.resume_from), device=device, load_optimizers=True)
+
+    r2c_cfg = R2CConfig.preset(
+        algorithm=cfg.algorithm,
+        obs_dim=obs_dim,
+        state_dim=state_dim,
+        max_agents=cfg.warehouse.max_agents,
+    )
+    r2c_cfg.lambda_msg = cfg.reward.comm_msg_cost
+    r2c_cfg.lambda_byte = cfg.reward.comm_byte_cost
+    r2c_cfg.step_duration_ms = cfg.channel.step_duration_ms
+    r2c_cfg.comm_range = cfg.channel.comm_range
+    for k, v in cfg.r2c_overrides.items():
+        if hasattr(r2c_cfg, k):
+            setattr(r2c_cfg, k, v)
+    return R2CMAPPOPolicy(r2c_cfg, device=device)
+
+
+class HeadlessMARLTrainer:
+    """
+    Reproducible headless CTDE trainer supporting R2C-MAPPO, ablations, and baselines.
+    """
+
+    def __init__(
+        self,
+        run_config: TrainRunConfig,
+        device: Optional[torch.device] = None,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ):
+        self.cfg = run_config
+        self.device = device or torch.device("cpu")
+        self.progress_callback = progress_callback
+
+        np.random.seed(self.cfg.seed)
+        torch.manual_seed(self.cfg.seed)
+
+        # Configure training layout pool
+        train_wh_cfg = WarehouseConfig(**asdict(self.cfg.warehouse))
+        if train_wh_cfg.seed_pool is None:
+            train_wh_cfg.seed_pool = TRAIN_LAYOUT_SEEDS[:500]
+        self.vec_env = VectorizedWarehouseEnv(
+            num_envs=self.cfg.num_envs,
+            config=train_wh_cfg,
+            reward_config=self.cfg.reward,
+        )
+
+        self.policy = build_policy_for_run(
+            self.cfg,
+            obs_dim=self.vec_env.obs_dim,
+            state_dim=self.vec_env.state_dim,
+            device=self.device,
+        )
+
+        self.channels = [
+            StochasticChannelSimulator(ChannelConfig(**asdict(self.cfg.channel)))
+            for _ in range(self.cfg.num_envs)
+        ]
+        self.caches = [
+            AoIMessageCache(
+                message_dim=self.policy.config.message_dim,
+                cache_max_age_steps=self.policy.config.cache_max_age_steps,
+                step_duration_ms=self.cfg.channel.step_duration_ms,
+                use_cache=self.policy.config.use_message_cache,
+                use_aoi=self.policy.config.use_aoi_features,
+                use_stale_prediction=self.policy.config.use_stale_prediction,
+            )
+            for _ in range(self.cfg.num_envs)
+        ]
+
+        self.buffer = MaskedMultiAgentRolloutBuffer(
+            rollout_steps=self.cfg.rollout_steps,
+            num_envs=self.cfg.num_envs,
+            max_agents=self.cfg.warehouse.max_agents,
+            obs_dim=self.vec_env.obs_dim,
+            state_dim=self.vec_env.state_dim,
+            action_dim=self.policy.config.action_dim,
+            hidden_dim=self.policy.config.hidden_dim,
+            comm_context_dim=self.policy.raw_comm_context_dim,
+            max_recipients=self.policy.config.max_recipients,
+            device=self.device,
+            gamma=self.policy.config.gamma,
+            gae_lambda=self.policy.config.gae_lambda,
+        )
+
+        self.out_dir = Path(self.cfg.output_dir)
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        self.ckpt_dir = self.out_dir / "checkpoints"
+        self.ckpt_dir.mkdir(parents=True, exist_ok=True)
+
+    def _reset_env_comm(self, env_idx: int, seed: int) -> None:
+        env = self.vec_env.envs[env_idx]
+        self.channels[env_idx].reset(env.active_agent_ids, seed=seed)
+        self.caches[env_idx].reset(env.active_agent_ids)
+
+    def evaluate_validation(self, num_episodes: Optional[int] = None) -> Dict[str, Any]:
+        """Runs deterministic validation episodes on disjoint VAL_LAYOUT_SEEDS."""
+        from backend.app.evaluation.suite import evaluate_policy_episodes
+
+        n_eps = num_episodes or self.cfg.eval_episodes
+        val_wh = WarehouseConfig(**asdict(self.cfg.warehouse))
+        val_wh.seed_pool = VAL_LAYOUT_SEEDS[:100]
+        return evaluate_policy_episodes(
+            policy=self.policy,
+            warehouse_config=val_wh,
+            reward_config=self.cfg.reward,
+            channel_config=self.cfg.channel,
+            seeds=[5000 + i for i in range(n_eps)],
+            deterministic=True,
+        )
+
+    def train(self) -> Dict[str, Any]:
+        """Executes the full headless training loop and persists logs & checkpoints."""
+        start_time = time.time()
+        E = self.cfg.num_envs
+        N = self.cfg.warehouse.max_agents
+        H = self.policy.config.hidden_dim
+
+        # Save run metadata
+        meta = {
+            "config": asdict(self.cfg),
+            "config_hash": self.cfg.config_hash(),
+            "r2c_config": asdict(self.policy.config),
+            "actor_params": sum(p.numel() for p in self.policy.actor.parameters()),
+            "torch_version": torch.__version__,
+        }
+        (self.out_dir / "run_config.json").write_text(json.dumps(meta, indent=2, default=str))
+
+        obs_b, state_b, mask_b, _ = self.vec_env.reset(base_seed=self.cfg.seed)
+        for e_idx in range(E):
+            self._reset_env_comm(e_idx, self.cfg.seed + e_idx * 31)
+
+        prev_obs_b = obs_b.copy()
+        hidden_b = np.zeros((E, N, H), dtype=np.float32)
+        last_send_step = np.full((E, N), -100, dtype=np.int64)
+
+        steps_per_update = E * self.cfg.rollout_steps
+        num_updates = max(1, int(np.ceil(self.cfg.total_env_steps / steps_per_update)))
+
+        history: List[Dict[str, Any]] = []
+        recent_ep_returns: List[float] = []
+        recent_ep_orders: List[int] = []
+        recent_ep_colls: List[int] = []
+        best_val_return = -float("inf")
+        best_ckpt_path = self.ckpt_dir / "best_val.pt"
+        latest_ckpt_path = self.ckpt_dir / "latest.pt"
+
+        ep_accum_reward = np.zeros(E, dtype=np.float32)
+        total_env_steps = self.policy.total_steps
+
+        for upd in range(1, num_updates + 1):
+            self.buffer.reset()
+            self.policy.set_eval_mode()
+
+            for _ in range(self.cfg.rollout_steps):
+                curr_steps = [env.current_step for env in self.vec_env.envs]
+                step_out = self.policy.step_communication_and_act(
+                    env_list=self.vec_env.envs,
+                    channels=self.channels,
+                    caches=self.caches,
+                    obs_batch=obs_b,
+                    state_batch=state_b,
+                    active_masks=mask_b,
+                    hidden_states=hidden_b,
+                    prev_obs_batch=prev_obs_b,
+                    last_send_step=last_send_step,
+                    current_steps=curr_steps,
+                    deterministic=False,
+                    update_norm=True,
+                )
+
+                next_obs_b, next_state_b, rew_b, done_b, next_mask_b, infos_list = self.vec_env.step(
+                    actions_batch=step_out["actions"],
+                    comm_decisions_list=step_out["comm_decisions_list"],
+                    auto_reset=True,
+                    reset_seed_base=self.cfg.seed * 100 + upd * 17,
+                )
+
+                # Extract realized collision/near-miss targets for auxiliary risk supervision
+                risk_targets = np.zeros((E, N, 1), dtype=np.float32)
+                for e_idx, env in enumerate(self.vec_env.envs):
+                    inf = infos_list[e_idx]
+                    ep_accum_reward[e_idx] += float(np.sum(rew_b[e_idx])) / max(float(np.sum(mask_b[e_idx])), 1.0)
+                    if "_episode_metrics" in inf:
+                        ep_m = inf["_episode_metrics"]
+                        recent_ep_returns.append(float(ep_accum_reward[e_idx]))
+                        recent_ep_orders.append(int(ep_m["completed_orders"]))
+                        recent_ep_colls.append(int(ep_m["total_collisions"]))
+                        ep_accum_reward[e_idx] = 0.0
+                        # Reset comm channel, cache & hidden state for that env
+                        self._reset_env_comm(e_idx, self.cfg.seed + env.episode_idx * 37 + e_idx)
+                        hidden_b[e_idx] = 0.0
+                        last_send_step[e_idx] = -100
+                    else:
+                        hidden_b[e_idx] = step_out["next_hidden"][e_idx]
+
+                    for aid in env.active_agent_ids:
+                        slot = env.robots[aid].slot_idx
+                        rob_inf = inf.get(aid, {})
+                        if isinstance(rob_inf, dict):
+                            has_haz = (
+                                len(rob_inf.get("agent_collisions", [])) > 0
+                                or len(rob_inf.get("obstacle_collisions", [])) > 0
+                                or len(rob_inf.get("rack_collisions", [])) > 0
+                                or rob_inf.get("near_misses", 0) > 0
+                            )
+                            risk_targets[e_idx, slot, 0] = 1.0 if has_haz else 0.0
+
+                self.buffer.insert(
+                    obs=step_out["norm_obs"],
+                    states=state_b,
+                    active_masks=mask_b,
+                    actions=step_out["actions"],
+                    action_log_probs=step_out["action_log_probs"],
+                    rewards=rew_b,
+                    dones=done_b,
+                    values=step_out["values"],
+                    gate_decisions=step_out["gate_decisions"],
+                    gate_log_probs=step_out["gate_log_probs"],
+                    k_decisions=step_out["k_decisions"],
+                    k_log_probs=step_out["k_log_probs"],
+                    recipient_slots=step_out["recipient_slots"],
+                    recipient_log_probs=step_out["recipient_log_probs"],
+                    candidate_feats=step_out["candidate_feats"],
+                    candidate_masks=step_out["candidate_masks"],
+                    comm_contexts=step_out["raw_comm_contexts"],
+                    delta_obs=step_out["delta_obs"],
+                    hidden_states=hidden_b,
+                    risk_targets=risk_targets,
+                )
+
+                prev_obs_b = obs_b.copy()
+                obs_b = next_obs_b
+                state_b = next_state_b
+                mask_b = next_mask_b
+                total_env_steps += E
+
+            # Bootstrap value at horizon end
+            next_vals = self.policy.compute_values(obs_b, state_b, mask_b)
+            self.buffer.compute_gae(next_vals, np.zeros((E, N), dtype=np.float32))
+            losses = self.policy.train_step(self.buffer)
+            self.policy.total_steps = total_env_steps
+            self.policy.total_episodes += len(recent_ep_returns)
+
+            # Channel & rollout comm stats
+            pdr_vals = [ch.metrics.packet_delivery_ratio for ch in self.channels]
+            att_vals = [ch.metrics.attempted_messages for ch in self.channels]
+            mean_ret = float(np.mean(recent_ep_returns[-20:])) if recent_ep_returns else float(np.mean(self.buffer.rewards[:self.buffer.step]) * self.cfg.rollout_steps)
+            mean_orders = float(np.mean(recent_ep_orders[-20:])) if recent_ep_orders else 0.0
+            mean_colls = float(np.mean(recent_ep_colls[-20:])) if recent_ep_colls else 0.0
+
+            log_row: Dict[str, Any] = {
+                "update": upd,
+                "env_steps": total_env_steps,
+                "wall_time_s": round(time.time() - start_time, 2),
+                "mean_return": round(mean_ret, 4),
+                "mean_orders": round(mean_orders, 3),
+                "mean_collisions": round(mean_colls, 3),
+                "actor_loss": round(losses["actor_loss"], 5),
+                "critic_loss": round(losses["critic_loss"], 5),
+                "comm_loss": round(losses["comm_loss"], 5),
+                "risk_loss": round(losses["risk_loss"], 5),
+                "entropy": round(losses["entropy"], 5),
+                "mean_pdr": round(float(np.mean(pdr_vals)), 4),
+                "mean_attempted_msgs": round(float(np.mean(att_vals)), 2),
+            }
+
+            if upd % self.cfg.eval_interval_updates == 0 or upd == num_updates:
+                val_res = self.evaluate_validation()
+                log_row["val_return"] = val_res["mean_return"]
+                log_row["val_orders"] = val_res["mean_completed_orders"]
+                log_row["val_collisions"] = val_res["mean_collisions"]
+                log_row["val_attempted_msgs"] = val_res["mean_attempted_messages"]
+                if val_res["mean_return"] >= best_val_return:
+                    best_val_return = val_res["mean_return"]
+                    self.policy.save_checkpoint(best_ckpt_path, metadata={"val": val_res, "update": upd})
+
+            if upd % self.cfg.checkpoint_interval_updates == 0 or upd == num_updates:
+                self.policy.save_checkpoint(latest_ckpt_path, metadata={"update": upd})
+
+            history.append(log_row)
+            if self.progress_callback is not None:
+                self.progress_callback(log_row)
+
+        (self.out_dir / "train_history.json").write_text(json.dumps(history, indent=2))
+        return {
+            "experiment_name": self.cfg.experiment_name,
+            "algorithm": self.cfg.algorithm,
+            "seed": self.cfg.seed,
+            "total_env_steps": total_env_steps,
+            "wall_time_s": round(time.time() - start_time, 2),
+            "best_val_return": best_val_return,
+            "best_checkpoint": str(best_ckpt_path),
+            "latest_checkpoint": str(latest_ckpt_path),
+            "history": history,
+        }

@@ -37,6 +37,7 @@ def test_list_algorithms(client):
     algos = response.json()
     assert len(algos) >= 5
     ids = [a["id"] for a in algos]
+    assert "r2c_mappo" in ids
     assert "comm_mappo" in ids
     assert "mappo" in ids
     assert "ippo" in ids
@@ -164,3 +165,46 @@ def test_interactive_demo_served(client):
 def test_websocket_simulation_connection(client):
     with client.websocket_connect("/ws/simulation") as websocket:
         websocket.send_text("ping")
+
+
+def test_r2c_checkpoint_loading_and_research_results_api(client, tmp_path):
+    from backend.app.rl.r2c.r2c_mappo import R2CConfig, R2CMAPPOPolicy
+    from backend.app.envs.warehouse_env import WarehouseEnv
+
+    env = WarehouseEnv()
+    cfg = R2CConfig.preset("r2c_mappo", env.observation_dim, env.state_dim, env.max_agents)
+    pol = R2CMAPPOPolicy(cfg)
+    ckpt_file = tmp_path / "test_r2c.pt"
+    pol.save_checkpoint(ckpt_file)
+
+    res_list = client.get("/api/simulation/checkpoints")
+    assert res_list.status_code == 200
+    assert isinstance(res_list.json(), list)
+
+    res_start = client.post(
+        "/api/simulation/start",
+        json={
+            "algorithm": "r2c_mappo",
+            "policy_mode": "trained",
+            "checkpoint_path": str(ckpt_file),
+            "layout_preset": "small",
+            "num_agents": 4,
+            "random_seed": 1001,
+        },
+    )
+    assert res_start.status_code == 200
+    st = res_start.json()
+    assert st["policy_mode"] == "trained"
+    assert st["layout_preset"] == "small"
+
+    res_step = client.post("/api/simulation/control", json={"command": "step"})
+    assert res_step.status_code == 200
+    frame = res_step.json()["frame"]
+    assert frame["policy_mode"] == "trained"
+    assert "racks" in frame and len(frame["racks"]) >= 1
+    assert "channel_stats" in frame
+    client.post("/api/simulation/stop")
+
+    res_research = client.get("/api/experiments/research-results")
+    assert res_research.status_code == 200
+    assert "has_research_results" in res_research.json()
