@@ -163,7 +163,7 @@ def paired_stats(a_vals: List[float], b_vals: List[float]) -> Dict[str, Any]:
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--mode", choices=["stress", "gen", "stats", "v31_all", "stress_100k", "gen_100k"], required=True)
+    p.add_argument("--mode", choices=["stress", "gen", "stats", "v31_all", "stress_100k", "gen_100k", "bench_250k"], required=True)
     p.add_argument("--eval-threshold", type=float, default=None)
     args = p.parse_args()
 
@@ -351,6 +351,47 @@ def main() -> None:
             w.writeheader()
             w.writerows(rows_g)
         print("Saved 100k 16-cell gen CSV ->", out_g)
+        return
+
+    if args.mode == "bench_250k":
+        root_250k = ABL_ROOT / "budget_250k"
+        rows_b: List[Dict[str, Any]] = []
+        wh_med = default_wh("medium", 4, 120)
+        for ck in ["best_val", "final"]:
+            for sc in stress_scenarios():
+                for det in [True, False]:
+                    t0 = time.perf_counter()
+                    res = eval_variant("E10f_v31_t024", ck, wh_med, sc["channel"], num_episodes=8, det=det, eval_threshold=0.24, root_dir=root_250k)
+                    row = summarize("v31_E10f_250k", ck, sc["name"], det, res, time.perf_counter() - t0)
+                    rows_b.append(row)
+                    d_lbl = "DET" if det else "STO"
+                    print(
+                        f"[250K-STRESS-{d_lbl}] [{ck:8s}] {sc['name']:15s} | ret={row['return_mean']:5.2f}+-{row['return_ci95']:4.2f} "
+                        f"ord={row['orders_mean']:4.2f} coll={row['collisions_mean']:5.1f} msgs={row['msgs_mean']:5.1f} aoi={row['aoi_ms']:5.1f}",
+                        flush=True,
+                    )
+        ge_ch = stress_scenarios()[0]["channel"]
+        for preset in ["small", "medium", "large", "bottleneck"]:
+            for n_ag in [2, 4, 6, 8]:
+                wh_g = default_wh(preset, n_ag, 120)
+                cell = f"{preset}_N{n_ag}"
+                for det in [True, False]:
+                    t0 = time.perf_counter()
+                    res = eval_variant("E10f_v31_t024", "final", wh_g, ge_ch, num_episodes=6, det=det, eval_threshold=0.24, root_dir=root_250k)
+                    row = summarize("v31_E10f_250k", "final", cell, det, res, time.perf_counter() - t0)
+                    rows_b.append(row)
+                    d_lbl = "DET" if det else "STO"
+                    print(
+                        f"[250K-GEN-{d_lbl}] {cell:14s} | ret={row['return_mean']:5.2f}+-{row['return_ci95']:4.2f} "
+                        f"ord={row['orders_mean']:4.2f} coll={row['collisions_mean']:5.1f} msgs={row['msgs_mean']:5.1f}",
+                        flush=True,
+                    )
+        out_250 = OUT_DIR / "budget250k_v31_stress_and_gen.csv"
+        with open(out_250, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(rows_b[0].keys()))
+            w.writeheader()
+            w.writerows(rows_b)
+        print("Saved 250k benchmark CSV ->", out_250)
 
 
 if __name__ == "__main__":

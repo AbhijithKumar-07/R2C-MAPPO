@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -383,6 +384,35 @@ VARIANTS: Dict[str, Dict[str, Any]] = {
         "trigger_eval_threshold": 0.24,
         "lr_schedule": "cosine",
     },
+    "E7b_v3_t024": {
+        "use_unnorm_freshness_gate": True,
+        "cache_decay_alpha": 0.35,
+        "cache_max_age_steps": 5,
+        "use_kinematic_fusion": True,
+        "cache_mode": "raw_reencode",
+        "use_temporal_gru": True,
+        "use_value_clip": True,
+        "value_clip_mode": "fixed",
+        "trigger_eval_threshold": 0.24,
+        "lr_schedule": "cosine",
+    },
+    "E10g_v32_sparse": {
+        "use_unnorm_freshness_gate": True,
+        "cache_decay_alpha": 0.35,
+        "cache_max_age_steps": 5,
+        "use_kinematic_fusion": True,
+        "cache_mode": "raw_reencode",
+        "use_temporal_gru": True,
+        "critic_mode": "global",
+        "use_value_clip": True,
+        "value_clip_mode": "std_scaled",
+        "lr_schedule": "cosine",
+        "use_smooth_risk_urgency": True,
+        "trigger_risk_prior_coef": 2.2,
+        "trigger_risk_prior_ref": 0.55,
+        "comm_entropy_coef": 0.002,
+        "trigger_eval_threshold": 0.50,
+    },
 }
 
 
@@ -507,6 +537,7 @@ def main() -> None:
     p.add_argument("--eval-episodes", type=int, default=8)
     p.add_argument("--output-dir", type=str, default="artifacts/research_suite/v3_ablations")
     p.add_argument("--override-json", type=str, default=None, help="Optional extra JSON overrides merged after variant preset")
+    p.add_argument("--resume-seed-dir", type=str, default=None, help="Optional prior budget root (e.g. budget_250k) to seed checkpoints/history before extending steps")
     p.add_argument("--eval-only", action="store_true")
     p.add_argument("--summary-name", type=str, default="v3_ablation_summary.csv")
     args = p.parse_args()
@@ -524,13 +555,27 @@ def main() -> None:
             for s in args.seeds:
                 run_dir = out_dir / var_name / f"seed_{s}"
                 final_ckpt = run_dir / "checkpoints" / "final.pt"
+                latest_ckpt = run_dir / "checkpoints" / "latest.pt"
                 hist_file = run_dir / "train_history.json"
                 if final_ckpt.exists() and hist_file.exists():
                     h_old = json.loads(hist_file.read_text())
                     if h_old and h_old[-1].get("env_steps", 0) >= args.steps:
                         print(f"[SKIP] {var_name} seed={s} already completed ({h_old[-1]['env_steps']} steps)")
                         continue
-                print(f"[START] {var_name} seed={s} overrides={overrides}")
+                resume_ckpt: Optional[str] = None
+                if latest_ckpt.exists():
+                    resume_ckpt = str(latest_ckpt)
+                elif args.resume_seed_dir:
+                    src_dir = Path(args.resume_seed_dir) / var_name / f"seed_{s}"
+                    if (src_dir / "checkpoints" / "latest.pt").exists():
+                        (run_dir / "checkpoints").mkdir(parents=True, exist_ok=True)
+                        for fn in ("latest.pt", "best_val.pt"):
+                            if (src_dir / "checkpoints" / fn).exists():
+                                shutil.copy2(src_dir / "checkpoints" / fn, run_dir / "checkpoints" / fn)
+                        if (src_dir / "train_history.json").exists():
+                            shutil.copy2(src_dir / "train_history.json", hist_file)
+                        resume_ckpt = str(latest_ckpt)
+                print(f"[START] {var_name} seed={s} resume={resume_ckpt} overrides={overrides}")
                 rcfg = TrainRunConfig(
                     experiment_name=f"{var_name}_s{s}",
                     algorithm="r2c_mappo",
@@ -542,6 +587,7 @@ def main() -> None:
                     eval_episodes=4,
                     checkpoint_interval_updates=8,
                     output_dir=str(run_dir),
+                    resume_from=resume_ckpt,
                     warehouse=default_warehouse(args.max_steps),
                     reward=WarehouseRewardConfig(),
                     channel=default_channel(),

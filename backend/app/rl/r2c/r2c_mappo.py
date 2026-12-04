@@ -252,8 +252,27 @@ class R2CConfig:
                 use_temporal_gru=True,
                 use_value_clip=True,
                 value_clip_mode="std_scaled",
-                trigger_eval_threshold=0.24,
+                trigger_eval_threshold=0.65,
                 lr_schedule="cosine",
+                **base,
+            )
+        if alg in ("r2c_mappo_v3_2", "r2c_v3_2"):
+            return cls(
+                algorithm_name="r2c_mappo_v3_2",
+                use_unnorm_freshness_gate=True,
+                cache_decay_alpha=0.35,
+                cache_max_age_steps=5,
+                use_kinematic_fusion=True,
+                cache_mode="raw_reencode",
+                use_temporal_gru=True,
+                use_value_clip=True,
+                value_clip_mode="std_scaled",
+                lr_schedule="cosine",
+                use_smooth_risk_urgency=True,
+                trigger_risk_prior_coef=2.2,
+                trigger_risk_prior_ref=0.55,
+                comm_entropy_coef=0.002,
+                trigger_eval_threshold=0.60,
                 **base,
             )
         return cls(algorithm_name=alg, **base)

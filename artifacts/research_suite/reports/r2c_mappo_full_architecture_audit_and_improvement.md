@@ -164,22 +164,59 @@ Following Stage 1, we targeted the two remaining limitations on `E7b`: (a) per-a
 
 ## 6. Verification Summary & Reproduction Commands
 
-- **Unit & Integration Tests:** `.\.venv\Scripts\python.exe -m pytest -q` -> **`79 passed, 0 failed`** (`1` FastAPI/Starlette deprecation warning).
-- **Digital Twin Inference Parity:** Verified `SimulationManager` loads `runs_250k/r2c_mappo/seed_42/checkpoints/best_val.pt` (`schema_version=r2c_mappo_v2`), `v3_ablations/budget_100k/E7b_gru_stability/seed_42/checkpoints/final.pt` (`schema_version=r2c_mappo_v3`), and `v3_ablations/budget_100k/E10f_v31_t024/seed_42/checkpoints/best_val.pt` (`schema_version=r2c_mappo_v3`) with `checkpoint_status="loaded"`, `action_source="neural_actor"`, and `fallback_active=False`, and rejects mismatched `state_dim` checkpoints gracefully.
-- **Reproduce Ablations / Stress / Stats:**
+- **Unit & Integration Tests:** `.\.venv\Scripts\python.exe -m pytest -q` -> **`79 passed, 0 failed`** (`1` FastAPI/Starlette deprecation warning), covering `r2c_mappo_v3`, `r2c_mappo_v3_1` (`trigger_eval_threshold=0.65`), and `r2c_mappo_v3_2` (`use_smooth_risk_urgency=True`, `trigger_risk_prior_coef=2.2`, `trigger_risk_prior_ref=0.55`, `comm_entropy_coef=0.002`, `trigger_eval_threshold=0.60`).
+- **Digital Twin Inference Parity:** Verified `SimulationManager` loads `runs_250k/r2c_mappo/seed_42/checkpoints/best_val.pt` (`schema_version=r2c_mappo_v2`), `v3_ablations/budget_100k/E7b_gru_stability/seed_42/checkpoints/final.pt`, `v3_ablations/budget_500k/E10f_v31_t024/seed_42/checkpoints/final.pt`, and `v3_ablations/budget_500k/E10g_v32_sparse/seed_42/checkpoints/final.pt` with `checkpoint_status="loaded"`, `action_source="neural_actor"`, and `fallback_active=False`, and rejects mismatched `state_dim` checkpoints gracefully.
+- **Reproduce Ablations / Complete 500K Evaluation:**
   ```powershell
   .\.venv\Scripts\python.exe -u scripts/run_v3_stage1_ablations.py --variants E0_orig_r2c_v2 E7b_gru_stability --seeds 42 101 202 --steps 50000 --summary-name repro.csv
   .\.venv\Scripts\python.exe -u scripts/evaluate_v3_stage1_suite.py --mode stress
-  .\.venv\Scripts\python.exe -u scripts/evaluate_v3_stage1_suite.py --mode gen
-  .\.venv\Scripts\python.exe scripts/evaluate_v3_stage1_suite.py --mode stats
+  .\.venv\Scripts\python.exe -u scripts/evaluate_500k_complete.py --checkpoint-kind final --output-dir artifacts/research_suite/evaluation_500k_v3
   ```
 
 ---
 
-## 7. Pre-500K Gate Recommendation
+## 7. Complete `500K` Multi-Seed Benchmark & Communication-Efficiency Validation (`v3.1` & `v3.2`)
 
-**Stage 1 is complete and validated.** `R2C-MAPPO v3` (`"r2c_mappo_v3"` preset / `E7b_gru_stability`) demonstrates a large, statistically significant leap over `R2C-MAPPO v2` (`p <= 6.2e-5` on stress, `p <= 1e-6` across all 16 generalization cells) and leads all communication-based baselines at `50k` steps.
+All `7` competing baselines (`runs_500k/`, seeds `[42, 101, 202]`, `500,736` steps/seed) and both improved `R2C-MAPPO` configurations (`E10f_v31_t024` / preset `r2c_mappo_v3_1` and `E10g_v32_sparse` / preset `r2c_mappo_v3_2`) were trained to `500,736` steps and evaluated identically in `artifacts/research_suite/evaluation_500k_v3/` (`scripts/evaluate_500k_complete.py`). Paused original `runs_500k/r2c_mappo` (`v2` s42 @ `319,488`) was preserved untouched.
 
-**Recommended Next Decision (Awaiting Explicit User Approval):**
-1. Approve training `r2c_mappo_v3` across seeds `[42, 101, 202]` up to `250k` / `500k` steps (and/or resuming the paused `500k` baseline queues) to verify whether `v3`'s `50k` advantage (`21.60` vs `MAPPO 10.14`, `TarMAC 16.10`, `IPPO 26.16`) scales to beat `IPPO`/`MAPPO` at `250k–500k`.
-2. **Do not start 500K or 1M+ training until explicitly confirmed.**
+### 7.1 `500K` Overall Ranking Across All `12` Channel Scenarios (`final.pt`, `3` seeds × `8` eps = `24` eps/scenario)
+
+Scenarios: `default_ge`, `ideal`, `loss_{5,10,20,30}pct`, `delay_{50,100,200}ms`, `burst_ge`, `bw_limited_256B`, `combined_stress`.
+
+| Rank | Algorithm (`500K final.pt`) | Mean Return (12-sc) | Mean Orders | Mean Collisions | Mean Msgs / ep | Mean AoI (ms) | Mean PDR | `default_ge` Ret ± std |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| **1** | **`R2C-MAPPO v3.1` (`E10f`, `th=0.65`)** | **`53.51`** | `6.37` | `54.7` | **`10.7`** | **`82.8`** | **`0.932`** | **`53.94 ± 0.53`** |
+| 2 | `IPPO` (`No Comm`) | `52.53` | `6.12` | **`50.0`** | `0.0` | — | N/A | `52.53 ± 1.51` |
+| **3** | **`R2C-MAPPO v3.2 Sparse` (`E10g`, `th=0.60`)** | **`51.97`** | **`6.41`** | `67.8` | `44.0` | `129.7` | `0.905` | `53.73 ± 4.40` |
+| 4 | `TarMAC-Style MAPPO` | `49.10` | `6.26` | `69.2` | `478.7` | `103.5` | `0.878` | `48.39 ± 5.94` |
+| 5 | `MAPPO` (`No Comm`) | `48.92` | `6.21` | `94.3` | `0.0` | — | N/A | `48.92 ± 1.34` |
+| 6 | `Dense MAPPO` | `44.49` | `6.29` | `77.0` | `1440.0` | `112.6` | `0.766` | `44.55 ± 1.70` |
+| 7 | `Heuristic-A*` | `43.68` | `4.62` | `2.4` | `0.0` | — | N/A | `43.68` |
+| 8 | `IC3Net-Style MAPPO` | `39.46` | `4.75` | `68.7` | `131.7` | `82.4` | `0.878` | `39.92 ± 4.03` |
+| 9 | `MA-DyRoLT-Style MAPPO` | `37.40` | `4.45` | `62.6` | `167.6` | `89.6` | `0.896` | `37.55 ± 4.71` |
+| 10 | `TGN-APC-Style MAPPO` | `26.54` | `3.74` | `54.0` | `1440.0` | `126.7` | `0.766` | `28.84 ± 8.85` |
+
+- On `best_val.pt` across all `12` scenarios (`comparisons_500k_best_val.csv`), `R2C-MAPPO v3.1 (th=0.65)` also leads **all `7` communicating algorithms** (`50.38` return, **`12.1` msgs/ep**, **`0.953` PDR**) ahead of `TarMAC` (`47.12`, `479.1` msgs), `Dense` (`44.31`, `1440` msgs), `IC3Net` (`39.56`, `40.4` msgs), `MA-DyRoLT` (`38.43`, `77.9` msgs), and `TGN-APC` (`22.58`, `1440` msgs).
+- Under tight bandwidth (`bw_limited_256B`) and `combined_stress` (`final.pt`), `R2C-MAPPO v3.1 (th=0.65)` transmits only `5.5–11.0` msgs/ep with **`0.878–0.997` PDR** and **`52.26–53.17` return**, whereas `Dense` and `TGN-APC` drop to `0.250–0.464` PDR (`44.32–45.15` and `26.43–26.85` return).
+
+### 7.2 `500K` `16`-Cell Layout × Fleet Generalization (`generalization_500k_final.csv`, `4` presets × `N=2,4,6,8`)
+
+| Algorithm (`500K final.pt`) | 16-Cell Mean Ret | 16-Cell Mean Ord | 16-Cell Mean Coll | 16-Cell Mean Msgs | Hardest `bottleneck_N8` (Ret / Ord / Coll / Msgs) |
+|---|---:|---:|---:|---:|---|
+| **`R2C-MAPPO v3.1` (`th=0.65`)** | **`48.50`** | `7.03` | `99.8` | **`9.0`** | **`40.05` / `10.50` / `222.6` / `25.6`** |
+| **`R2C-MAPPO v3.2 Sparse` (`th=0.60`)** | `48.28` | **`7.04`** | `107.2` | `57.5` | `35.63` / `10.00` / `266.9` / `151.1` |
+| `IPPO` (`No Comm`) | `48.28` | `6.92` | **`99.5`** | `0.0` | `34.27` / `9.39` / `257.8` / `0.0` |
+| `MAPPO` (`No Comm`) | `45.45` | `6.85` | `149.1` | `0.0` | `29.81` / `8.83` / `357.6` / `0.0` |
+| `TarMAC-Style MAPPO` | `44.30` | `6.80` | `129.0` | `600.0` | `29.42` / `9.17` / `316.7` / `960.0` |
+| `Dense MAPPO` | `36.60` | `6.75` | `141.8` | `3000.0` | `12.36` / `8.56` / `361.4` / `6720.0` |
+| `MA-DyRoLT-Style MAPPO` | `33.78` | `4.86` | `108.5` | `257.1` | `23.09` / `6.83` / `265.3` / `528.3` |
+| `IC3Net-Style MAPPO` | `31.72` | `4.66` | `118.3` | `417.5` | `14.94` / `5.61` / `299.7` / `1388.7` |
+| `TGN-APC-Style MAPPO` | `20.04` | `4.06` | `110.6` | `3000.0` | `2.41` / `5.17` / `271.7` / `6720.0` |
+
+On `bottleneck`, `R2C-MAPPO v3.1 (th=0.65)` automatically scales transmission from `1.39` msgs (`N=2`) -> `9.11` (`N=4`) -> `15.11` (`N=6`) -> `25.56` (`N=8`), defeating every baseline on `bottleneck_N8` in return (`40.05` vs `IPPO 34.27`, `TarMAC 29.42`), orders (`10.50`), collisions (`222.6` vs `257.8–361.4`), and communication overhead (`-97.3%` vs `TarMAC`, `-99.6%` vs `Dense`).
+
+### 7.3 Communication-Sparsity Refinement (`E10g_v32_sparse` vs `E10f_v31`)
+
+Training `E10g_v32_sparse` with calibrated smooth risk prior (`use_smooth_risk_urgency=True`, `trigger_risk_prior_coef=2.2`, `trigger_risk_prior_ref=0.55`, `comm_entropy_coef=0.002`) also compressed **stochastic (`STO`)** message traffic directly without inference threshold tuning:
+- At `250K` (`e10g_250k.csv` vs `e10f_250k.csv`): `STO final` messages dropped **-52.3%** (`75.8` vs `158.7`) while return rose (`42.35` vs `40.95`); `DET final` dropped **-82.8%** (`14.0` vs `81.5`, `48.78` ret).
+- At `500K` (`e10g_500k.csv` vs `e10f_500k.csv`): `STO final` messages dropped **-46.1%** (`91.7` vs `170.2`, `47.63 ± 1.91` ret), and `val_best_mean` reached **`48.70`** (highest across all training runs). For deterministic deployment, `R2C-MAPPO v3.1` with `trigger_eval_threshold=0.65` achieves the overall Pareto optimum (`53.51` mean 12-scenario return at `10.7` msgs/ep).

@@ -333,7 +333,16 @@ def test_smooth_risk_urgency_avoids_negative_zscore_saturation_and_sim_checks_st
     assert v3_preset.trigger_eval_threshold == 0.24
     assert v3_preset.lr_schedule == "cosine"
     v31_preset = R2CConfig.preset("r2c_mappo_v3_1", obs_dim=47, state_dim=88, max_agents=8)
-    assert v31_preset.value_clip_mode == "std_scaled" and v31_preset.trigger_eval_threshold == 0.24
+    assert v31_preset.value_clip_mode == "std_scaled" and v31_preset.trigger_eval_threshold == 0.65
+    v32_preset = R2CConfig.preset("r2c_mappo_v3_2", obs_dim=47, state_dim=88, max_agents=8)
+    assert (
+        v32_preset.value_clip_mode == "std_scaled"
+        and v32_preset.use_smooth_risk_urgency is True
+        and v32_preset.trigger_risk_prior_coef == 2.2
+        and v32_preset.trigger_risk_prior_ref == 0.55
+        and v32_preset.comm_entropy_coef == 0.002
+        and v32_preset.trigger_eval_threshold == 0.60
+    )
     # Verify v2 preset remains untouched
     v2_preset = R2CConfig.preset("r2c_mappo", obs_dim=47, state_dim=88, max_agents=8)
     assert v2_preset.cache_mode == "latent" and v2_preset.lr_schedule == "constant"
