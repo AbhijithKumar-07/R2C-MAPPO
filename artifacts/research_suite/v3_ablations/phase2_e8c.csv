@@ -1,0 +1,5 @@
+variant,checkpoint,deterministic,seeds,val_best_mean,val_last_mean,return_mean,return_std,return_ci95,per_seed_returns,orders_mean,orders_std,throughput_1k,completion_steps_mean,collisions_mean,near_misses_mean,deadlock_steps_mean,msgs_mean,pdr_mean,latency_ms,aoi_ms,stale_uses,expired_msgs,critic_ev_tail5,fps
+E8c_v3_gru_mink_fixedclip,best_val,True,3,5.515,4.739,12.7751,9.1099,10.3088,"[3.17, 21.3, 13.86]",1.7917,1.1273,14.93,53.5,148.54,37.75,2.38,0.0,,0.0,0.0,0.0,0.0,0.026,97.4
+E8c_v3_gru_mink_fixedclip,best_val,False,3,5.515,4.739,13.9777,5.9364,6.7177,"[9.75, 20.76, 11.42]",1.5833,0.8036,13.19,76.73,97.12,37.83,0.0,170.75,0.8974,25.13,151.39,397.62,0.0,0.026,97.4
+E8c_v3_gru_mink_fixedclip,final,True,3,5.515,4.739,12.0407,9.0676,10.261,"[3.17, 21.3, 11.65]",1.7083,1.1273,14.24,59.34,155.33,37.46,2.38,0.0,,0.0,0.0,0.0,0.0,0.026,97.4
+E8c_v3_gru_mink_fixedclip,final,False,3,5.515,4.739,14.7885,4.2396,4.7976,"[10.43, 18.89, 15.05]",1.75,0.625,14.58,79.28,95.46,40.25,0.0,172.92,0.8935,24.96,151.1,398.25,0.0,0.026,97.4

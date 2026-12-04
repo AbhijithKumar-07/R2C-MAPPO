@@ -137,6 +137,10 @@ class SimulationManager:
                     raise ValueError(
                         f"Checkpoint max_agents={loaded.config.max_agents} < active num_agents={self.env.config.num_agents}"
                     )
+                if loaded.config.centralized_critic and loaded.config.state_dim != self.env.state_dim:
+                    raise ValueError(
+                        f"Checkpoint state_dim={loaded.config.state_dim} != env.state_dim={self.env.state_dim}"
+                    )
         except Exception as exc:
             err_msg = f"Failed to load checkpoint '{resolved}': {exc}"
             self.policy = None

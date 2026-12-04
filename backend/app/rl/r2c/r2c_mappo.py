@@ -84,7 +84,9 @@ class R2CConfig:
     router_min_k_when_triggered: int = 0
     expose_risk_to_actor: bool = False
     use_residual_mlp: bool = False
+    use_smooth_risk_urgency: bool = False
     use_value_clip: bool = False
+    value_clip_mode: str = "fixed"  # "fixed" (cfg.clip_param) | "std_scaled"
     lr_schedule: str = "constant"  # "constant" | "cosine"
     lr_min_factor: float = 0.15
 
@@ -223,6 +225,20 @@ class R2CConfig:
                 use_stale_prediction=False,
                 **base,
             )
+        if alg in ("r2c_mappo_v3", "r2c_v3"):
+            return cls(
+                algorithm_name="r2c_mappo_v3",
+                use_unnorm_freshness_gate=True,
+                cache_decay_alpha=0.35,
+                cache_max_age_steps=5,
+                use_kinematic_fusion=True,
+                cache_mode="raw_reencode",
+                use_temporal_gru=True,
+                use_value_clip=True,
+                value_clip_mode="fixed",
+                lr_schedule="cosine",
+                **base,
+            )
         return cls(algorithm_name=alg, **base)
 
 
@@ -252,6 +268,7 @@ class R2CMAPPOPolicy:
         self.risk_estimator = InteractionRiskEstimator(
             hidden_dim=config.hidden_dim,
             use_risk_estimator=config.use_risk_estimator,
+            smooth_urgency=config.use_smooth_risk_urgency,
         ).to(device)
 
         # Component 2: Event Trigger
@@ -922,7 +939,11 @@ class R2CMAPPOPolicy:
                 values = self.critic(critic_inp).squeeze(-1)
                 if cfg.use_value_clip and "old_values" in batch:
                     old_vals = batch["old_values"]
-                    v_clipped = old_vals + torch.clamp(values - old_vals, -cfg.clip_param, cfg.clip_param)
+                    if getattr(cfg, "value_clip_mode", "fixed") == "std_scaled":
+                        v_clip = max(cfg.clip_param, float(returns.std().detach().clamp(min=1.0).item()) * cfg.clip_param)
+                    else:
+                        v_clip = cfg.clip_param
+                    v_clipped = old_vals + torch.clamp(values - old_vals, -v_clip, v_clip)
                     v_loss_unclipped = (values - returns) ** 2
                     v_loss_clipped = (v_clipped - returns) ** 2
                     value_loss = 0.5 * torch.max(v_loss_unclipped, v_loss_clipped).mean()
@@ -990,6 +1011,7 @@ class R2CMAPPOPolicy:
             or self.config.cache_mode != "latent"
             or self.config.router_min_k_when_triggered > 0
             or self.config.use_residual_mlp
+            or self.config.use_smooth_risk_urgency
             or self.config.use_value_clip
             or self.config.lr_schedule != "constant"
         )

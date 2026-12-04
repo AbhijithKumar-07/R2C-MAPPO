@@ -281,3 +281,56 @@ def test_r2c_v3_modules_monotonic_risk_min_k_and_digital_twin_compatibility(tmp_
         assert st_v2["loaded_model_metadata"]["schema_version"] == "r2c_mappo_v2"
         mgr.step_once()
         mgr.stop_session()
+
+
+def test_smooth_risk_urgency_avoids_negative_zscore_saturation_and_sim_checks_state_dim(tmp_path):
+    """Smooth urgency preserves monotonic danger sensitivity on z-scored inputs and SimManager checks state_dim."""
+    from backend.app.rl.r2c.risk_estimator import extract_local_risk_features
+    from backend.app.core.simulation_manager import SimulationManager
+
+    z_obs = torch.zeros(3, 30, dtype=torch.float32)
+    z_obs[0, -4] = -2.0  # very close mate (2 sigma below mean)
+    z_obs[1, -4] = -0.3  # moderately close
+    z_obs[2, -4] = 1.5   # safe / far
+    z_obs[:, -2] = 2.0
+
+    v2_feats = extract_local_risk_features(z_obs, smooth_urgency=False)
+    v3_feats = extract_local_risk_features(z_obs, smooth_urgency=True)
+    # v2 clamps both negative z-scores identically to urgency=1.0
+    assert torch.isclose(v2_feats[0, -1], torch.tensor(1.0))
+    assert torch.isclose(v2_feats[1, -1], torch.tensor(1.0))
+    # v3 preserves strictly monotonic ordering across negative z-scores
+    assert v3_feats[0, -1] > v3_feats[1, -1] > v3_feats[2, -1]
+
+    # Verify SimulationManager rejects centralized-critic checkpoint with mismatched state_dim
+    bad_cfg = R2CConfig.preset("r2c_mappo", obs_dim=47, state_dim=999, max_agents=8)
+    bad_policy = R2CMAPPOPolicy(bad_cfg)
+    bad_ckpt = tmp_path / "mismatch_state.pt"
+    bad_policy.save_checkpoint(bad_ckpt)
+
+    mgr = SimulationManager()
+    status = mgr.start_session(
+        algorithm="r2c_mappo",
+        num_agents=4,
+        layout_preset="medium",
+        random_seed=42,
+        policy_mode="trained",
+        checkpoint_path=str(bad_ckpt),
+    )
+    assert status["fallback_active"] is True
+    assert status["checkpoint_status"] == "incompatible"
+    assert "state_dim" in (status.get("inference_error") or "")
+    mgr.stop_session()
+
+    # Verify canonical r2c_mappo_v3 preset matches validated E7b_gru_stability configuration
+    v3_preset = R2CConfig.preset("r2c_mappo_v3", obs_dim=47, state_dim=88, max_agents=8)
+    assert v3_preset.cache_mode == "raw_reencode"
+    assert v3_preset.use_unnorm_freshness_gate is True
+    assert v3_preset.use_kinematic_fusion is True
+    assert v3_preset.use_temporal_gru is True
+    assert v3_preset.use_value_clip is True
+    assert v3_preset.value_clip_mode == "fixed"
+    assert v3_preset.lr_schedule == "cosine"
+    # Verify v2 preset remains untouched
+    v2_preset = R2CConfig.preset("r2c_mappo", obs_dim=47, state_dim=88, max_agents=8)
+    assert v2_preset.cache_mode == "latent" and v2_preset.lr_schedule == "constant"

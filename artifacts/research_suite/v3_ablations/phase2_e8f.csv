@@ -1,0 +1,5 @@
+variant,checkpoint,deterministic,seeds,val_best_mean,val_last_mean,return_mean,return_std,return_ci95,per_seed_returns,orders_mean,orders_std,throughput_1k,completion_steps_mean,collisions_mean,near_misses_mean,deadlock_steps_mean,msgs_mean,pdr_mean,latency_ms,aoi_ms,stale_uses,expired_msgs,critic_ev_tail5,fps
+E8f_v3_proven_calibrated_risk,best_val,True,3,14.594,12.012,12.6171,7.989,9.0404,"[15.44, 3.6, 18.81]",1.5417,1.0631,12.85,62.48,109.79,38.25,0.0,88.96,0.9146,17.97,79.92,57.79,0.0,0.03,40.4
+E8f_v3_proven_calibrated_risk,best_val,False,3,14.594,12.012,14.7918,3.7156,4.2046,"[15.93, 10.64, 17.81]",1.7917,0.5052,14.93,80.18,87.33,38.71,0.0,270.33,0.9013,25.47,145.31,531.83,0.0,0.03,40.4
+E8f_v3_proven_calibrated_risk,final,True,3,14.594,12.012,15.1692,3.5705,4.0404,"[15.03, 11.67, 18.81]",1.875,0.6495,15.62,76.4,108.12,32.5,0.0,89.29,0.8829,15.8,74.81,57.5,0.0,0.03,40.4
+E8f_v3_proven_calibrated_risk,final,False,3,14.594,12.012,14.3163,2.5867,2.9271,"[15.44, 16.15, 11.36]",1.7083,0.1909,14.24,81.98,81.96,37.25,0.0,266.88,0.9002,24.93,144.84,522.83,0.0,0.03,40.4

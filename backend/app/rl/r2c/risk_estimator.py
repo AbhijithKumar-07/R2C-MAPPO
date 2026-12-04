@@ -16,7 +16,7 @@ from backend.app.envs.sensors import compute_pairwise_ttc
 from backend.app.rl.common.networks import init_weights
 
 
-def extract_local_risk_features(obs: torch.Tensor) -> torch.Tensor:
+def extract_local_risk_features(obs: torch.Tensor, smooth_urgency: bool = False) -> torch.Tensor:
     """
     Extracts local risk indicators from the structured local observation (sensors.py):
     Last 4 indices of `obs` are [min_mate_dist_norm, min_ttc_norm, min_lidar_dist, closure_near],
@@ -25,10 +25,12 @@ def extract_local_risk_features(obs: torch.Tensor) -> torch.Tensor:
     """
     own_speed = torch.norm(obs[:, 0:2], dim=-1, keepdim=True)
     risk_tail = obs[:, -4:]  # (B, 4): mate_dist, ttc, min_lidar, closure_near
-    # Near-hazard indicator: index -(4 + lidar_rays + 5) when lidar=8 -> -17, safe fallback via norm
-    # Use proximity urgency = 1 - min(mate_dist, min_lidar)
     min_clear = torch.minimum(risk_tail[:, 0:1], risk_tail[:, 2:3])
-    urgency = 1.0 - torch.clamp(min_clear, 0.0, 1.0)
+    if smooth_urgency:
+        # Smooth monotonic urgency handles z-scored observations (< 0 when closer than mean) without plateauing at 1.0
+        urgency = torch.sigmoid(-min_clear)
+    else:
+        urgency = 1.0 - torch.clamp(min_clear, 0.0, 1.0)
     return torch.cat([risk_tail, own_speed, urgency], dim=-1)
 
 
@@ -38,11 +40,18 @@ class InteractionRiskEstimator(nn.Module):
     Trained via auxiliary BCE/MSE loss on realized collision/near-miss indicators during CTDE training.
     """
 
-    def __init__(self, hidden_dim: int = 64, risk_feat_dim: int = 6, use_risk_estimator: bool = True):
+    def __init__(
+        self,
+        hidden_dim: int = 64,
+        risk_feat_dim: int = 6,
+        use_risk_estimator: bool = True,
+        smooth_urgency: bool = False,
+    ):
         super().__init__()
         self.hidden_dim = hidden_dim
         self.risk_feat_dim = risk_feat_dim
         self.use_risk_estimator = use_risk_estimator
+        self.smooth_urgency = smooth_urgency
 
         self.net = nn.Sequential(
             nn.Linear(hidden_dim + risk_feat_dim, 32),
@@ -59,7 +68,7 @@ class InteractionRiskEstimator(nn.Module):
             risk_uncertainty: (B, 1) in [0, 1]
             risk_feats: (B, risk_feat_dim)
         """
-        risk_feats = extract_local_risk_features(obs)
+        risk_feats = extract_local_risk_features(obs, smooth_urgency=self.smooth_urgency)
         if not self.use_risk_estimator:
             zeros = torch.zeros(obs.shape[0], 1, dtype=torch.float32, device=obs.device)
             return zeros, zeros, risk_feats
