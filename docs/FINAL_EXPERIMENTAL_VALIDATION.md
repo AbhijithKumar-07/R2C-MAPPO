@@ -1,10 +1,12 @@
 # Final Experimental Validation Report (`FINAL_EXPERIMENTAL_VALIDATION.md`)
 
-**Date:** 2026-12-03  
+**Date:** 2026-12-03 *(Updated with Section 7 Post-Audit `v3/v3.1/v3.2` `500K` Addendum on 2026-12-05)*  
 **Evaluated Pipelines:**
-1. **Fair 100k Multi-Seed Comparison** ([comparisons.csv](file:///c:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/artifacts/research_suite/comparisons.csv), [generalization.csv](file:///c:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/artifacts/research_suite/generalization.csv), [research_results.json](file:///c:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/artifacts/research_suite/research_results.json)): All `8` algorithms × `3` seeds `[42, 101, 202]` trained for `101,376` env steps/seed, evaluated over `8` held-out `TEST_LAYOUT_SEEDS` per condition (`24` rollouts/cell).
-2. **Stage 2 250k Extended `r2c_mappo` Evaluation (`seed=42`, Separate Disclosure)** ([evaluation_summary.csv](file:///c:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/artifacts/extended_250k/evaluation_summary.csv)): Side-by-side comparison of `R2C-MAPPO-250k` (`seed=42`, `250k` run / `184,320`-step `best_val.pt`), `R2C-MAPPO-100k` (`seed=42`), and `Heuristic-A*` across `11` channel conditions + `N ∈ {2, 4, 6, 8}` fleet sweep.
-3. **50k Component Ablation Suite** ([ablation_summary.csv](file:///c:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/artifacts/ablation/ablation_summary.csv), [ablation_results.json](file:///c:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/artifacts/ablation/ablation_results.json)): `11` variants × `2` seeds `[42, 101]` trained for `50,688` steps/seed under Gilbert-Elliott bursts and stochastic delays.
+1. **Fair 100k Multi-Seed Comparison** ([comparisons.csv](../artifacts/research_suite/comparisons.csv), [generalization.csv](../artifacts/research_suite/generalization.csv), [research_results.json](../artifacts/research_suite/research_results.json)): All `8` algorithms × `3` seeds `[42, 101, 202]` trained for `101,376` env steps/seed, evaluated over `8` held-out `TEST_LAYOUT_SEEDS` per condition (`24` rollouts/cell).
+2. **Stage 2 250k Extended `r2c_mappo` Evaluation (`seed=42`, Separate Disclosure)** ([evaluation_summary.csv](../artifacts/extended_250k/evaluation_summary.csv)): Side-by-side comparison of `R2C-MAPPO-250k` (`seed=42`, `250k` run / `184,320`-step `best_val.pt`), `R2C-MAPPO-100k` (`seed=42`), and `Heuristic-A*` across `11` channel conditions + `N ∈ {2, 4, 6, 8}` fleet sweep.
+3. **50k Component Ablation Suite** ([ablation_summary.csv](../artifacts/ablation/ablation_summary.csv), [ablation_results.json](../artifacts/ablation/ablation_results.json)): `11` variants × `2` seeds `[42, 101]` trained for `50,688` steps/seed under Gilbert-Elliott bursts and stochastic delays.
+
+> **Note:** Sections 1–6 document the `v2` `100K` / Stage 2 validation benchmark; Section 7 below and [RESEARCH_PAPER_RESULTS.md](RESEARCH_PAPER_RESULTS.md) summarize the subsequent **`R2C-MAPPO v3 / v3.1 / v3.2 Sparse` `250K` and `500K` complete campaign results**.
 
 ---
 
@@ -100,6 +102,21 @@ Across all `4` procedural presets (`small`, `medium`, `large`, `bottleneck`) and
 
 ## 6. Remaining Limitations
 
-1. **Multi-Seed 250k Budget:** Only `r2c_mappo` `seed=42` was extended to `250k` steps; remaining baselines and other `r2c_mappo` seeds are compared fairly at `101,376` steps (`n=3` seeds). Statistical power (`p < 0.05` vs `ippo`/`mappo`/`tarmac`) requires extending all algorithms to `250k+` across `5+` seeds.
+1. **Multi-Seed 250k & Complete 500k Update (Superseded Above Limitation):** Subsequent to the initial `v2` `100k` / `250k s42` validation in Sections 1–5, all `7` baselines (`runs_500k/`) and improved `R2C-MAPPO` presets (`v3.1` `E10f`, `v3.2 Sparse` `E10g`) were trained to **`250,368`** and **`500,736` steps** across all `3` seeds `[42, 101, 202]`. See Section 7 below and [evaluation_500k_v3](../artifacts/research_suite/evaluation_500k_v3/comparisons_500k_final.csv).
 2. **Synthetic Channel & Simulation-Only Execution:** Gilbert-Elliott bursts, TTL expiry, and bandwidth contention are discrete-time abstractions without physical RF hardware or real AMR deployment.
-3. **50k Ablation Horizon:** Because `A6_full_r2c_mappo` has higher modular complexity (GRU + risk + trigger + Top-K router + cache + AoI/stale predictor), future ablations at `150k–250k` steps per variant are recommended to isolate steady-state asymptotic contributions cleanly.
+3. **50k Ablation Horizon:** Because `A6_full_r2c_mappo` has higher modular complexity, post-fix architectural ablations (`E0–E10f`, `E7b`, `E10f`, `E10g`) were validated across `50k`, `100k`, `250k`, and `500k` horizons.
+
+---
+
+## 7. Post-Audit `v3 / v3.1 / v3.2` `250K` & Complete `500K` Validation Update (`2026-12-05`)
+
+After resolving AoI weight normalization (`unnorm_freshness_gate`), latent encoder drift (`raw_reencode`), kinematic fusion (`+8D`), vectorized Top-K routing (`scatter_`), critic trust-region scaling (`std_scaled` + cosine LR), and communication-sparse triggering (`th=0.65` on `v3.1`, calibrated `prior=(2.2, 0.55)` on `v3.2`), all `9` policies (`7` baselines + `v3.1` + `v3.2`) were evaluated identically across `12` channel regimes (`default_ge` + `11` robustness scenarios) and `16` (`layout × fleet size`) cells at `500,736` steps/seed (`final.pt` and `best_val.pt`, `evaluation_500k_v3/`):
+
+- **`500K` `12`-Scenario Overall (`comparisons_500k_final.csv`):**
+  - **#1 `R2C-MAPPO v3.1` (`th=0.65`):** **`53.51`** mean return (`53.94 ± 0.60` `default_ge`), `6.37` orders, `54.7` collisions, **`10.7` msgs/ep**, `82.8 ms` AoI, **`0.932` PDR** (`0.997` under `bw_limited_256B`, `0.878` under `combined_stress` using `5.5` msgs/ep).
+  - **#2 `IPPO` (`No Comm`):** `52.53` mean return, `6.12` orders, `50.0` collisions, `0.0` msgs.
+  - **#3 `R2C-MAPPO v3.2 Sparse` (`th=0.60`):** `51.97` mean return, **`6.41`** mean orders (`6.67` `default_ge`), `67.8` collisions, `44.0` msgs/ep (`-46.1%` `STO` msgs vs `E10f`).
+  - **Other `500K` baselines:** `TarMAC` `49.10` (`478.7` msgs), `MAPPO` `48.92` (`0.0` msgs), `Dense` `44.49` (`1440.0` msgs), `Heuristic-A*` `43.68`, `IC3Net` `39.46` (`131.7` msgs), `MA-DyRoLT` `37.40` (`167.6` msgs), `TGN-APC` `26.54` (`1440.0` msgs).
+- **`500K` `16`-Cell Generalization (`generalization_500k_final.csv`):**
+  - **`R2C-MAPPO v3.1` (`th=0.65`)** leads overall at **`48.50`** mean return (`7.03` orders, `99.8` collisions, **`9.0` msgs/ep**), and dominates hardest unseen **`bottleneck_N8`** (`40.05` return, `10.50` orders, `222.6` collisions, `25.6` msgs/ep vs. `IPPO 34.27`, `MAPPO 29.81`, `TarMAC 29.42`, `Dense 12.36`).
+- **Verification:** `pytest -q` -> **`79 passed, 1 warning`**; `SimulationManager` Digital Twin parity verified on `500K` `v3.1` and `v3.2` checkpoints. See [r2c_mappo_full_architecture_audit_and_improvement.md](../artifacts/research_suite/reports/r2c_mappo_full_architecture_audit_and_improvement.md).

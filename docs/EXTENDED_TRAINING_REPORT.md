@@ -3,6 +3,8 @@
 **Date:** 2026-12-03  
 **Phase:** Phase 3 (Hardware & Throughput) + Phase 4 (Higher-Budget Neural-Network Training)
 
+> **Historical Snapshot (`R2C-MAPPO v2`, `100K` Stage 1 & Single-Seed `250K`):** This report preserves the original `101,376`-step Stage 1 hardware benchmark and `seed=42` `250K` extension of `R2C-MAPPO v2`. For the subsequent `R2C-MAPPO v3 / v3.1 / v3.2 Sparse` architectural fixes and the complete **9-model × 3-seed `500,736`-step benchmark**, see [README.md](../README.md), [RESEARCH_PAPER_RESULTS.md](RESEARCH_PAPER_RESULTS.md), and [r2c_mappo_full_architecture_audit_and_improvement.md](../artifacts/research_suite/reports/r2c_mappo_full_architecture_audit_and_improvement.md).
+
 ---
 
 ## 1. Hardware & Execution Environment (Phase 3)

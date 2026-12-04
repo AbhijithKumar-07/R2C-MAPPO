@@ -1,5 +1,7 @@
 # Stage A (250k) Training Summary & Matched Multi-Seed Analytics
 
+> **Historical `v2` Snapshot (`R2C-MAPPO v2` vs Baselines at `250K`):** This report captures the exact Stage A diagnosis where unmodified **`R2C-MAPPO v2`** ranked `#7` of `8` at `250K`. Those root causes (Section 3, item 4) directly motivated the **`R2C-MAPPO v3 / v3.1 / v3.2 Sparse`** architecture fixes, after which **`R2C-MAPPO v3.1`** climbed to **`#1` at `250K` (`50.06 ± 2.07`)** and **`#1` across all 12 scenarios & 16 generalization cells at `500K` (`53.51` mean return, `10.7` msgs/ep)**. See [r2c_mappo_full_architecture_audit_and_improvement.md](r2c_mappo_full_architecture_audit_and_improvement.md), [PROGRESS_LOG.md](../v3_ablations/PROGRESS_LOG.md), and [README.md](../../../README.md).
+
 **Stage Completed:** `24 / 24` runs (`8` algorithms × `3` seeds: `42, 101, 202`) at exact `250,368` environment steps per seed  
 **Hardware:** `NVIDIA GeForce RTX 3070 Ti Laptop GPU` / `12th Gen Intel i7-12650H` / `15.71 GB RAM` (CPU vectorized rollouts, `num_envs=12`, identical hyperparameters across all 8 policies)  
 **Channel & Environment Configuration:** `medium` procedural warehouse, `fleet_counts=[2, 4, 6]`, `max_steps=120`, `gilbert_elliott` (`delay_ms=[0, 50]`, `bandwidth=1024 B/step`)

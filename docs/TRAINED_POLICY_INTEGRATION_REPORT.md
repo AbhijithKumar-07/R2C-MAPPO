@@ -1,7 +1,9 @@
 # Trained Policy Integration & Runtime Verification Report (`TRAINED_POLICY_INTEGRATION_REPORT.md`)
 
 **Date:** 2026-12-03  
-**Status:** **FULLY VERIFIED** (for `r2c_mappo_v2` checkpoints; legacy `backend/checkpoints/*.pt` confirmed incompatible and explicitly rejected without silent fallback)
+**Status:** **FULLY VERIFIED** (initially for `r2c_mappo_v2` checkpoints; subsequently extended and verified on `2026-12-05` for **`r2c_mappo_v3`**, **`r2c_mappo_v3_1`**, and **`r2c_mappo_v3_2`** `500K` checkpoints in `SimulationManager`, with legacy `backend/checkpoints/*.pt` confirmed incompatible and explicitly rejected without silent fallback)
+
+> **Post-Audit Update (`2026-12-05`):** `SimulationManager` auto-checkpoint discovery and `load_checkpoint()` also verify and serve `artifacts/research_suite/v3_ablations/budget_500k/{E10f_v31_t024,E10g_v32_sparse}/seed_*/checkpoints/final.pt` (`checkpoint_status="loaded"`, `action_source="neural_actor"`, `fallback_active=False`). See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) and [README.md](../README.md).
 
 ---
 

@@ -1,5 +1,7 @@
 # R2C-MAPPO Audit, Root-Cause Diagnosis & Pre-500K Improvement Proposal
 
+> **Pre-Implementation Proposal Snapshot (Implemented in `R2C-MAPPO v3 / v3.1 / v3.2 Sparse`):** All approved structural fixes in this diagnosis were implemented, ablated (`E0–E10g`), and validated up to `500,736` steps (`#1` overall across 12 scenarios and 16 generalization cells). See [r2c_mappo_full_architecture_audit_and_improvement.md](r2c_mappo_full_architecture_audit_and_improvement.md) and [README.md](../../../README.md) for final outcomes.
+
 **Date:** 2026-12-04  
 **Scope:** Full architectural, training-status, ablation, and telemetry audit prior to any `500k`+ campaign  
 **Repo State:** Clean on `main` (`9175755`), `pytest` verified (`75 passed, 1 warning in 28.62s`). Stage B `500k` training queues were **safely paused after checkpoint flushes**; **no RL code, baselines, or rewards have been modified**.

@@ -1,58 +1,47 @@
 # Experimental Protocol (`EXPERIMENT_PROTOCOL.md`)
 
-**Umbrella Repository:** `CommMAPPO`  
-**Proposed Algorithm:** `R2C-MAPPO`
+**Umbrella Repository:** `CommMAPPO` · **Branch:** `main`  
+**Proposed Algorithm:** `R2C-MAPPO` (`v2`, `v3`, `v3.1`, `v3.2 Sparse`)
 
 ---
 
-## 1. Seed Splits & Reproducibility Controls
+## 1. Seed Splits, Training Parity & Reproducibility Controls
 
-To prevent train/test layout leakage:
-- **Training layout seeds:** `TRAIN_LAYOUT_SEEDS` (`1000..2999`)
-- **Validation layout seeds (checkpoint selection only):** `VAL_LAYOUT_SEEDS` (`5000..5499`)
-- **Held-out test layout seeds (final evaluation only):** `TEST_LAYOUT_SEEDS` (`6000..6499`)
-
-Every training run persists `run_config.json` (SHA-256 config hash, PyTorch version, warehouse/channel/R2C hyperparameters), `train_history.json`, `latest.pt`, and validation-selected `best_val.pt` (including `RunningMeanStd` normalizer state).
+- **Disjoint procedural layout pools:** `TRAIN_LAYOUT_SEEDS` (`1000..2999`), `VAL_LAYOUT_SEEDS` (`5000..5499`), and `TEST_LAYOUT_SEEDS` (`6000..6499`).
+- **Fixed multi-seed evaluation:** All benchmark campaigns train `3` seeds `[42, 101, 202]` with `num_envs=12`, `rollout_steps=128`, `max_steps=120`, and identical `WarehouseRewardConfig` (`progress_weight=5.0, pickup=4.0, delivery=10.0, on_time=2.0, collision_penalty=0.25, comm_msg_cost=0.01, comm_byte_cost=0.0001`).
+- **Deterministic vs. Stochastic Separation:** Controlled ablations and progression checkpoints report `DET` (`deterministic=True`) and `STO` (`deterministic=False`) **separately**, on both `best_val.pt` and `final.pt`.
+- **Persisted Artifacts:** Every seed persists `run_config.json` (SHA-256 config hash + hyperparameters), `train_history.json`, `best_val.pt`, `final.pt`, and `latest.pt`.
 
 ---
 
-## 2. Environment & Channel Matrix
+## 2. Four Experimental Stages
 
-- **Warehouse Presets:** `small`, `medium`, `large`, `bottleneck` (procedural racks, aisles, pickup stations, delivery docks, charging bays, layout-derived A* `NavigationGraph`).
-- **Dynamic Operations:** Moving forklifts along derived aisles, scheduled temporary aisle closures, stochastic order arrivals with priorities/due steps, loading/unloading timers, and variable active fleet sizes $N \in \{2, 4, 6, 8\}$.
-- **Network Stress Scenarios (`evaluation/suite.py`):**
-  1. `ideal`: 0% loss, 0 ms delay, unlimited bandwidth
-  2. `loss_5pct`, `loss_10pct`, `loss_20pct`, `loss_30pct`: Bernoulli packet drop sweep
-  3. `delay_50ms`, `delay_100ms`, `delay_200ms`: Deterministic transmission latency sweep (1, 2, 4 steps at 50 ms/step)
-  4. `burst_ge`: Gilbert-Elliott two-state Markov burst failures (`p_GB=0.08, p_BG=0.25, drop_G=0.02, drop_B=0.70`)
-  5. `bw_limited_256B`: Finite bandwidth `256` bytes/step + `queue_capacity=16`
-  6. `combined_stress`: Combined 15% loss + variable 50/100 ms delay + 512 B/step bandwidth + limited range `1.2`
-
----
-
-## 3. Ablation Ladder & Component Removal
-
-Configured purely via `R2CConfig` flags in `scripts/run_ablation.py`:
-- **Cumulative Ladder:** `A0_mappo_no_comm` -> `A1_dense_mappo` -> `A2_event_trigger` -> `A3_plus_risk_temporal` -> `A4_plus_adaptive_topk` -> `A5_plus_cache_only` -> `A6_full_r2c_mappo`
-- **Component-Removal Ablations:** `R1_no_risk`, `R2_fixed_top1`, `R3_no_link_rel`, `R4_no_aoi_pred`
+1. **Stage 1 Controlled Ablations (`50,688` steps × `3` seeds, `scripts/run_v3_stage1_ablations.py`):**
+   - Evaluated `28+` isolated variants (`E0–E10f`) isolating AoI freshness normalization (`C1`), kinematic fusion, `raw_reencode` vs. `EMA` vs. `no_cache`, GRU vs. Residual MLP, value clipping modes (`None`, `fixed`, `std_scaled`), cosine LR, `smooth_urgency`, `expose_risk_to_actor`, `min_k_when_triggered`, and trigger priors (`artifacts/research_suite/v3_ablations/PROGRESS_LOG.md`).
+2. **`100K` & `250K` Progression Benchmarks (`budget_100k/`, `budget_250k/`, `evaluation_250k/`):**
+   - `101,376` and `250,368` step evaluations comparing `E7b (v3)`, `E10f (v3.1)`, and `E10g (v3.2 Sparse)` against all `7` baselines (`runs_250k/`).
+3. **Threshold & Sparsity Calibration (`E10f` `th in [0.24..0.80]` + `E10g` Risk Prior):**
+   - Quantified `risk_score` distributions (`medium_N4` median `0.089` vs. `bottleneck_N8` median `0.440`), calibrated `trigger_risk_prior_coef=2.2, ref=0.55`, `comm_entropy_coef=0.002` (`E10g_v32_sparse`), and swept deterministic `trigger_eval_threshold` up to `0.65`.
+4. **Complete `500K` Multi-Algorithm Campaign (`500,736` steps × `3` seeds, `evaluation_500k_v3/`):**
+   - Completed `500K` training across all `7` baselines (`runs_500k/`) plus `E10f_v31_t024` and `E10g_v32_sparse` (`budget_500k/`).
+   - Evaluated all `9` trained models + `Heuristic-A*` across `12` channel regimes (`8` eps × `3` seeds = `24` eps/scenario) and `16` layout/fleet generalization cells (`6` eps × `3` seeds = `18` eps/cell) on both `final.pt` and `best_val.pt`, with paired `t`-tests, Wilcoxon, Cohen's `d`, and Holm-Bonferroni corrections.
 
 ---
 
-## 4. Reproducible Commands
+## 3. Reproducible Commands
 
 ```powershell
-# 1. Verify tests
-.\.venv\Scripts\python.exe -m pytest backend/tests -v
+# 1. Automated backend test suite (79 tests)
+.\.venv\Scripts\python.exe -m pytest -q
 
-# 2. Generate and validate procedural layouts
-.\.venv\Scripts\python.exe scripts/generate_layouts.py --preset medium --count 20
+# 2. Controlled Stage 1 ablations (50k)
+$env:OMP_NUM_THREADS="2"; $env:MKL_NUM_THREADS="2"
+.\.venv\Scripts\python.exe -u scripts/run_v3_stage1_ablations.py --variants E0_orig_r2c_v2 E7b_gru_stability --seeds 42 101 202 --steps 50000 --summary-name repro_50k.csv
 
-# 3. Single training run (Stage 1: 100k, Stage 2 resume: 250k)
-.\.venv\Scripts\python.exe scripts/train.py --algorithm r2c_mappo --seed 42 --steps 100000 --num-envs 12 --rollout-steps 128 --max-steps 120 --device cpu
+# 3. 500K progression of R2C-MAPPO v3.1 & v3.2 Sparse
+.\.venv\Scripts\python.exe -u scripts/run_v3_stage1_ablations.py --variants E10f_v31_t024 E10g_v32_sparse --seeds 42 101 202 --steps 500000 --output-dir artifacts/research_suite/v3_ablations/budget_500k --summary-name repro_500k.csv
 
-# 4. Multi-seed benchmark & robustness suite (syncs to SQLite for /analytics)
-.\.venv\Scripts\python.exe scripts/run_research_suite.py --seeds 42 101 202 --steps 101376 --num-envs 12 --max-steps 120 --eval-episodes 8 --device cpu --sync-db
-
-# 5. Component ablation study
-.\.venv\Scripts\python.exe scripts/run_ablation.py --seeds 42 101 --steps 50000 --num-envs 12 --rollout-steps 128 --eval-episodes 8 --device cpu
+# 4. Complete 9-model 500K evaluation (12 channel scenarios + 16 generalization cells + stats)
+.\.venv\Scripts\python.exe -u scripts/evaluate_500k_complete.py --checkpoint-kind final --output-dir artifacts/research_suite/evaluation_500k_v3
+.\.venv\Scripts\python.exe -u scripts/evaluate_500k_complete.py --checkpoint-kind best_val --output-dir artifacts/research_suite/evaluation_500k_v3
 ```

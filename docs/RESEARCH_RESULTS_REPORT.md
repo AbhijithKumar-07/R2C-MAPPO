@@ -3,7 +3,7 @@
 **Project:** Communication-Efficient Multi-Agent Reinforcement Learning for Cooperative Decision-Making in Dynamic Environments  
 **Repository Umbrella:** `CommMAPPO`  
 **Proposed Algorithm:** **R2C-MAPPO** (*Reliability- and Risk-Aware Communication-Efficient MAPPO*)  
-**Updated:** 2026-12-03 (Phases 2–7 Complete: 100k Multi-Seed Suite, 250k Stage 2 Extension & 50k Ablation Validated)
+**Updated:** 2026-12-03 *(Historical Phase 2–7 `v2` Report — see [RESEARCH_PAPER_RESULTS.md](RESEARCH_PAPER_RESULTS.md) & [README.md](../README.md) for current `R2C-MAPPO v3.1 / v3.2 Sparse` `500K` results)*
 
 ---
 
@@ -16,14 +16,14 @@
   - Source-timestamp AoI message cache & constant-velocity stale-state predictor with covariance growth.
   - Integrated five-component `R2CMAPPOPolicy` and 7 continuous-control baselines (`ippo`, `mappo`, `dense_mappo`, `ic3net_mappo`, `tarmac_mappo`, `tgn_apc_mappo`, `ma_dyrolt_mappo`) plus `HeuristicAStarPlanner`.
   - Verified trained `.pt` checkpoint inference in `SimulationManager` with explicit `action_source` and fallback labeling.
-- **Completed Extended Experiments (Post-Fix Measured Data):**
-  - **100k Multi-Seed Benchmark & Robustness Suite** ([research_results.json](file:///C:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/artifacts/research_suite/research_results.json), [comparisons.csv](file:///C:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/artifacts/research_suite/comparisons.csv), [generalization.csv](file:///C:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/artifacts/research_suite/generalization.csv)): All `8` algorithms × `3` seeds `[42, 101, 202]`, **`101,376` actual training steps/seed**, `8` held-out test episodes × `11` channel conditions + `16` layout/fleet generalization configurations.
-  - **Stage 2 250k `r2c_mappo` Extension** ([evaluation_summary.csv](file:///C:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/artifacts/extended_250k/evaluation_summary.csv)): `r2c_mappo` `seed=42` extended to **`250,368` steps** (`best_val_return=36.255`), reaching `4.38–4.75` orders/ep at `N=4` and `7.13` orders/ep at `N=8`.
-  - **50k Component Ablation Study** ([ablation_summary.csv](file:///C:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/artifacts/ablation/ablation_summary.csv)): `11` variants × `2` seeds `[42, 101]`, **`50,688` actual training steps/seed**.
+- **Completed Extended Experiments (Historical `v2` `100K` Stage):**
+  - **100k Multi-Seed Benchmark & Robustness Suite** ([research_results.json](../artifacts/research_suite/research_results.json), [comparisons.csv](../artifacts/research_suite/comparisons.csv), [generalization.csv](../artifacts/research_suite/generalization.csv)): All `8` algorithms × `3` seeds `[42, 101, 202]`, **`101,376` actual training steps/seed**, `8` held-out test episodes × `11` channel conditions + `16` layout/fleet generalization configurations.
+  - **Stage 2 250k `r2c_mappo` Extension** ([evaluation_summary.csv](../artifacts/extended_250k/evaluation_summary.csv)): `r2c_mappo` `seed=42` extended to **`250,368` steps** (`best_val_return=36.255`), reaching `4.38–4.75` orders/ep at `N=4` and `7.13` orders/ep at `N=8`.
+  - **50k Component Ablation Study** ([ablation_summary.csv](../artifacts/ablation/ablation_summary.csv)): `11` variants × `2` seeds `[42, 101]`, **`50,688` actual training steps/seed**.
 - **Archived Historical Pilot Snapshot:**
   - Pre-fix `8,192`-step benchmark and `6,144`-step ablation artifacts are archived in `artifacts/research_suite_pilot_8k/` and `artifacts/ablation_pilot_6k/` and analyzed in Sections 2–3 below.
 
-*(See [EXTENDED_TRAINING_REPORT.md](file:///C:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/docs/EXTENDED_TRAINING_REPORT.md) and [FINAL_EXPERIMENTAL_VALIDATION.md](file:///C:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/docs/FINAL_EXPERIMENTAL_VALIDATION.md) for the complete 100k, 250k, and 50k ablation quantitative tables and statistical comparisons.)*
+*(See [EXTENDED_TRAINING_REPORT.md](EXTENDED_TRAINING_REPORT.md) and [FINAL_EXPERIMENTAL_VALIDATION.md](FINAL_EXPERIMENTAL_VALIDATION.md) for the historical `100K` / `250K` `v2` tables, and [RESEARCH_PAPER_RESULTS.md](RESEARCH_PAPER_RESULTS.md) for the current **`500K` `R2C-MAPPO v3.1 / v3.2 Sparse`** benchmark tables.)*
 
 ---
 

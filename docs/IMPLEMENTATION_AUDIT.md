@@ -5,12 +5,14 @@
 **Umbrella Repository:** `CommMAPPO`  
 **Proposed Algorithm:** **R2C-MAPPO** (*Reliability- and Risk-Aware Communication-Efficient MAPPO*)
 
+> **Historical Initial-Audit Snapshot (Resolved in Phases 1–13):** Every critical gap identified below (discrete-only placeholder physics, broken `Comm-MAPPO` gradient flow, receiver state leak, missing Gilbert-Elliott channel / AoI cache / stale-state estimator, heuristic-only `SimulationManager`, and untrained benchmarks) was subsequently implemented and resolved. See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) and [README.md](../README.md) for current verification (`79` passing `pytest` tests and `500K` multi-seed benchmarks).
+
 ---
 
 ## 1. Executive Summary & Verification Snapshot
 
 ### Live Verification Results in Current Environment
-All baseline checks were executed directly in `c:\Users\abhiy\OneDrive\Desktop\R2C-MAPPO`:
+All baseline checks at initial audit time were executed directly at the repository root:
 - **Backend tests (`.\.venv\Scripts\python.exe -m pytest backend/tests -v`):** **44 passed, 1 warning in 13.24s** (`Python 3.12.10`, `pytest 9.2.0`).
 - **Frontend TypeScript check (`npx tsc --noEmit`):** **0 errors** (exit code 0).
 - **Frontend production build (`npm run build`):** **Compiled successfully** (Next.js `15.5.29`, 11/11 static pages generated).

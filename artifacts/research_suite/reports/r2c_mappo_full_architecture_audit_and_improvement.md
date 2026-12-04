@@ -1,8 +1,8 @@
-# R2C-MAPPO Full Architecture Audit, Root-Cause Fixes & Stage 1 Empirical Validation (`v3`)
+# R2C-MAPPO Full Architecture Audit, Root-Cause Fixes & `500K` Empirical Validation (`v3` / `v3.1` / `v3.2`)
 
-**Branch:** `feat/r2c-v3-ablation-improvements` (branched cleanly from `main` @ `9175755`)  
-**Scope:** Stage 1 Audit, Architectural Refinements, Controlled Multi-Seed Ablations (`50,688` steps/seed, seeds `[42, 101, 202]`), Held-Out Stress & 16-Cell Generalization Verification, Digital Twin Parity, and Pre-500K Gate Recommendation.  
-**Preservation Guarantee:** `main` (`9175755`), all 7 baseline algorithms, `WarehouseRewardConfig`, all `100k` (`runs/`), `250k` (`runs_250k/`, `evaluation_250k/`), and paused `500k` checkpoints (`runs_500k/`, including completed `ippo` s42/s101 and paused `r2c_mappo` s42 at `319,488` steps) remain completely untouched.
+**Branch:** `main` (fast-forward merged from `feat/r2c-v3-ablation-improvements`)  
+**Scope:** End-to-End Architecture Audit, Root-Cause Fixes (`C1–C4`), Controlled Multi-Seed Ablations (`50K`, `100K`, `250K`, and `500K` steps/seed, seeds `[42, 101, 202]`), Complete `9`-Model `500K` Stress & `16`-Cell Generalization Validation, and Digital Twin Parity.  
+**Preservation Guarantee:** All `7` baseline algorithms, `WarehouseRewardConfig`, original `"r2c_mappo"` (`v2`) preset, all `100k` (`runs/`), `250k` (`runs_250k/`, `evaluation_250k/`), and paused `runs_500k/r2c_mappo` (`v2` s42 @ `319,488`) checkpoints remain completely untouched.
 
 ---
 

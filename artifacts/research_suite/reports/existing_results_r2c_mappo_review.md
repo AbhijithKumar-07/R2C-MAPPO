@@ -1,7 +1,9 @@
 # Existing Experimental Results & Scientific Evidence Review for R2C-MAPPO (`Phase 0`)
 
+> **Historical Phase 0 Baseline Review (`100K` Archive & Single-Seed `250K` `v2`):** Preserved for traceability prior to the matched `250K`, `v3/v3.1/v3.2` ablation, and complete `500K` campaigns. For final **`500K` `v3.1/v3.2 Sparse`** outcomes, see [r2c_mappo_full_architecture_audit_and_improvement.md](r2c_mappo_full_architecture_audit_and_improvement.md) and [README.md](../../../README.md).
+
 **Prepared:** 2026-12-03  
-**Repository State:** Git `main` (`bf33891`, clean working tree), **before** any RTX 3090 500k training or implementation edits.  
+**Repository State (at review time):** Git `main` (`bf33891`, clean working tree), **before** any 250K/500K training or `v3` implementation edits.  
 **Purpose:** Evidence-based audit of whether existing `100k`, `250k` (`seed=42` only), and `50k` ablation results justify claiming R2C-MAPPO superiority over all seven baseline algorithms prior to committing ~12M steps of 500k compute.
 
 ---
@@ -40,7 +42,7 @@ Direct `torch.load(..., map_location="cpu", weights_only=False)` inspection of e
 
 ## 3. Existing Matched `100k` Comparison (`N=4`, `medium`, `11` Scenarios × `3` Seeds)
 
-Source: [comparisons.csv](file:///c:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/artifacts/research_suite/comparisons.csv) (`3` seeds × `8` held-out `TEST_LAYOUT_SEEDS` = `24` rollouts/cell; `max_steps=120`).
+Source: [comparisons.csv](../comparisons.csv) (`3` seeds × `8` held-out `TEST_LAYOUT_SEEDS` = `24` rollouts/cell; `max_steps=120`).
 
 ### 3.1 Aggregate Cross-Scenario Summary (Mean across all 11 network scenarios)
 
@@ -66,7 +68,7 @@ Source: [comparisons.csv](file:///c:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/arti
 
 ## 4. Separate Analysis of R2C-MAPPO `250k` Seed-42 Result
 
-Source: [evaluation_summary.csv](file:///c:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/artifacts/extended_250k/evaluation_summary.csv) & `artifacts/extended_250k/r2c_mappo_s42/train_history.json`:
+Source: [evaluation_summary.csv](../../extended_250k/evaluation_summary.csv) & `artifacts/extended_250k/r2c_mappo_s42/train_history.json`:
 
 - **Progression (`seed=42`, `101k -> 250k`):**
   - Validation return rose from `29.20` (`upd=64, val_ord=3.00`) -> `35.57` (`upd=108, val_ord=3.67`) -> peak **`36.25` (`upd=120, step=184,320, val_ord=3.33`)**, then settled at `32.45–34.06` (`upd 132–163`), while final-window training return climbed to `37.05` (`3.90` orders/ep, `119.8` msgs/ep).
@@ -158,7 +160,7 @@ Source: [evaluation_summary.csv](file:///c:/Users/saisw/OneDrive/Desktop/R2C-MAP
 
 ## 11. Ablation Analysis (`50,688` Steps × `2` Seeds `[42, 101]`)
 
-Source: [ablation_summary.csv](file:///c:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/artifacts/ablation/ablation_summary.csv) & [ablation_results.json](file:///c:/Users/saisw/OneDrive/Desktop/R2C-MAPPO/artifacts/ablation/ablation_results.json).
+Source: [ablation_summary.csv](../../ablation/ablation_summary.csv) & [ablation_results.json](../../ablation/ablation_results.json).
 
 | Variant | Return (Mean ± Std, 95% CI) | Orders | Collisions | Msgs/Ep | PDR | AoI (ms) | Modules Active Beyond MAPPO |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |

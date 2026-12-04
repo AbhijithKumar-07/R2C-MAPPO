@@ -44,10 +44,25 @@
 | **`E10f_v31_t024` (`v3.1` `t=0.24`)** | **34.16** | **39.19±5.84** / 38.07±4.49 | 37.68 (`4.67` ord, `86.6` coll, `42.5` msgs) | 38.05 (`4.62` ord, `83.8` coll, `45.4` msgs) | 41.43 (`4.96` ord, `78.8` coll, `45.6` msgs) | 22.32 (`6.78` ord, **`310.1`** coll) | **0.363** | `e10f_100k.csv` |
 | `R2C-MAPPO v2` (`comparisons.csv`) | — | — | 29.34 (`3.33` ord, `73.5` coll, `17.2` msgs) | 29.26 (`3.29` ord, `74.7` coll, `17.7` msgs) | 29.99 (`3.38` ord, `74.1` coll, `14.2` msgs) | *(250k: 17.03, 5.39 ord)* | — | `comparisons.csv` |
 
+## 1C. `250K` & `500K` Multi-Seed Progression (`E7b`, `E10f`, `E10g_v32_sparse`, Seeds `[42, 101, 202]`)
+
+| Variant & Budget | `Val Best` | `DET best_val` (`default_ge`) | `DET final` (`default_ge`) | `STO final` (`default_ge`) | `DET` Msgs (`final`) | `STO` Msgs (`final`) | Critic EV | Source CSV |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| `E7b_v3_t024` (`250K`) | 36.89 | 38.66±8.38 | 37.82±7.83 | 34.64±8.13 | 115.2 | 131.3 | 0.480 | `e7b_250k.csv` |
+| `E10f_v31_t024` (`250K`) | 45.19 | 44.87±1.39 | **50.06±2.07** | 40.95±3.12 | 81.5 | 158.7 | 0.651 | `e10f_250k.csv` |
+| `E10g_v32_sparse` (`250K`, `t=0.50`) | **46.14** | **47.02±4.63** | 48.78±2.76 | **42.35±2.93** | **14.0** *(9.4 best)* | **75.8 (-52%)** | 0.623 | `e10g_250k.csv` |
+| `E10f_v31_t024` (`500K`, `t=0.24`) | 47.97 | 49.06±3.62 | 53.48±2.96 | **48.24±3.92** | 154.5 | 170.2 | 0.695 | `e10f_500k.csv` |
+| **`E10f_v31` (`500K`, `t=0.65`)** | 47.97 | 49.13±4.34 | **53.94±0.60** | — | **11.4 (-93%)** | — | 0.695 | `comparisons_500k_final.csv` |
+| `E10g_v32_sparse` (`500K`, `t=0.50` / `0.60`) | **48.70** | 47.01±4.42 | 53.10±5.60 / 53.73±4.98 | 47.63±1.91 | 57.2 / 47.3 | **91.7 (-46%)** | **0.699** | `e10g_500k.csv` / `500k_final` |
+
+## 1D. Complete `500K` Multi-Algorithm Benchmark (`evaluation_500k_v3/`, `final.pt`, 3 Seeds)
+
+All `7` baselines (`runs_500k/`) plus `E10f` (`v3.1`, `th=0.65`) and `E10g` (`v3.2`, `th=0.60`) completed `500,736` steps/seed:
+- **12-Scenario Overall Mean (`comparisons_500k_final.csv`):** **`R2C-MAPPO v3.1` ranked #1** (`53.51` return, `6.37` orders, `54.7` collisions, **`10.7` msgs/ep**, `82.8 ms` AoI, **`0.932` PDR**), ahead of `IPPO` (`52.53`, `0` msgs), `R2C-MAPPO v3.2 Sparse` (`51.97`, **`6.41`** ord, `44.0` msgs), `TarMAC` (`49.10`, `478.7` msgs), `MAPPO` (`48.92`), `Dense` (`44.49`, `1440.0` msgs), `Heuristic-A*` (`43.68`), `IC3Net` (`39.46`), `MA-DyRoLT` (`37.40`), and `TGN-APC` (`26.54`).
+- **16-Cell Generalization (`generalization_500k_final.csv`):** **`R2C-MAPPO v3.1` ranked #1** (`48.50` return, `7.03` orders, `99.8` collisions, **`9.0` msgs/ep**), dominating `bottleneck_N8` (`40.05` ret, `10.50` orders, `222.6` collisions, `25.6` msgs/ep vs. `IPPO` `34.27` / `257.8`, `MAPPO` `29.81` / `357.6`, `TarMAC` `29.42` / `316.7`).
+
 ## 2. Final Verification Completed
-- Added `"r2c_mappo_v3"` preset (`E7b_gru_stability`) in `backend/app/rl/r2c/r2c_mappo.py`, preserving `"r2c_mappo"` (`v2`) bit-for-bit untouched.
-- Held-out stress (`default_ge`, `ideal`, `bw_limited_256B`, `combined_stress`) & 16-cell generalization (`stage1_stress_comparison.csv`, `stage1_generalization_16cell.csv`, `stage1_stats.json`) completed: `v3` beat `v2` on 16/16 cells in both `DET` (`p<1e-6, d=2.26`) and `STO` (`p=1e-6, d=2.04`).
-- Full backend test suite: `78 passed, 0 failed` (`pytest -q`).
-- Live Digital Twin (`SimulationManager`) verified loading both `v2` (`r2c_mappo_v2`) and `E7b v3` (`r2c_mappo_v3`) with `checkpoint_status="loaded"`, `action_source="neural_actor"`, `fallback_active=False`.
-- Final report written to `artifacts/research_suite/reports/r2c_mappo_full_architecture_audit_and_improvement.md`.
-- **Stage 1 Gate:** Stopped before launching any 500K or 1M+ campaign; awaiting explicit user approval.
+- Registered `"r2c_mappo_v3"`, `"r2c_mappo_v3_1"` (`trigger_eval_threshold=0.65`), and `"r2c_mappo_v3_2"` (`smooth_urgency=True`, `risk_prior=(2.2, 0.55)`, `comm_entropy_coef=0.002`, `trigger_eval_threshold=0.60`) in `backend/app/rl/r2c/r2c_mappo.py`, preserving `"r2c_mappo"` (`v2`) untouched.
+- Full backend test suite: `.\.venv\Scripts\python.exe -m pytest -q` -> **`79 passed, 1 warning`** (after final preset/test updates).
+- Live Digital Twin (`SimulationManager`) verified loading `v2`, `E7b v3`, `500K E10f v3.1`, and `500K E10g v3.2` with `checkpoint_status="loaded"`, `action_source="neural_actor"`, and `fallback_active=False`.
+- Consolidated into single branch `main` (fast-forward merge of `feat/r2c-v3-ablation-improvements`, local & remote feature branch removed per user approval).
