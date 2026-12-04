@@ -184,7 +184,8 @@ class SimulationManager:
             "cache_mode": loaded.config.cache_mode,
             "use_kinematic_fusion": loaded.config.use_kinematic_fusion,
             "expose_risk_to_actor": loaded.config.expose_risk_to_actor,
-            "schema_version": "r2c_mappo_v3" if (loaded.config.use_kinematic_fusion or loaded.config.expose_risk_to_actor or loaded.config.use_unnorm_freshness_gate) else "r2c_mappo_v2",
+            "critic_mode": loaded.config.critic_mode,
+            "schema_version": "r2c_mappo_v3" if (loaded.config.use_kinematic_fusion or loaded.config.expose_risk_to_actor or loaded.config.use_unnorm_freshness_gate or loaded.config.critic_mode != "global") else "r2c_mappo_v2",
         }
         if self.env is not None:
             self._init_policy_buffers()

@@ -110,13 +110,24 @@ def summarize(variant: str, ckpt_kind: str, scenario: str, det: bool, per_seed: 
     }
 
 
-def eval_variant(variant: str, ckpt_kind: str, wh: WarehouseConfig, ch: ChannelConfig, num_episodes: int, det: bool) -> List[Dict[str, Any]]:
+def eval_variant(
+    variant: str,
+    ckpt_kind: str,
+    wh: WarehouseConfig,
+    ch: ChannelConfig,
+    num_episodes: int,
+    det: bool,
+    eval_threshold: float | None = None,
+    root_dir: Path = ABL_ROOT,
+) -> List[Dict[str, Any]]:
     rw = WarehouseRewardConfig()
     out = []
     for s in SEEDS:
-        ckpt = ABL_ROOT / variant / f"seed_{s}" / "checkpoints" / f"{ckpt_kind}.pt"
+        ckpt = root_dir / variant / f"seed_{s}" / "checkpoints" / f"{ckpt_kind}.pt"
         policy = R2CMAPPOPolicy.load_checkpoint(ckpt, device=torch.device("cpu"))
         policy.set_eval_mode()
+        if eval_threshold is not None:
+            policy.event_trigger.eval_threshold = float(eval_threshold)
         ep_seeds = [int(TEST_LAYOUT_SEEDS[(s * 17 + i) % len(TEST_LAYOUT_SEEDS)]) for i in range(num_episodes)]
         res = evaluate_policy_episodes(
             policy=policy,
@@ -152,7 +163,8 @@ def paired_stats(a_vals: List[float], b_vals: List[float]) -> Dict[str, Any]:
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--mode", choices=["stress", "gen", "stats"], required=True)
+    p.add_argument("--mode", choices=["stress", "gen", "stats", "v31_all", "stress_100k", "gen_100k"], required=True)
+    p.add_argument("--eval-threshold", type=float, default=None)
     args = p.parse_args()
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -240,6 +252,105 @@ def main() -> None:
             }
         (OUT_DIR / "stage1_stats.json").write_text(json.dumps(stat_summary, indent=2))
         print("Saved stats JSON ->", OUT_DIR / "stage1_stats.json")
+        return
+
+    if args.mode == "v31_all":
+        rows_all: List[Dict[str, Any]] = []
+        wh_med = default_wh("medium", 4, 120)
+        var = "E10f_v3_ctde_stdclip_t030"
+        th = args.eval_threshold if args.eval_threshold is not None else 0.24
+        for sc in stress_scenarios():
+            for det in [True, False]:
+                t0 = time.perf_counter()
+                res = eval_variant(var, "best_val", wh_med, sc["channel"], num_episodes=6, det=det, eval_threshold=th)
+                row = summarize(var, "best_val", sc["name"], det, res, time.perf_counter() - t0)
+                rows_all.append(row)
+                d_lbl = "DET" if det else "STO"
+                print(
+                    f"[V31-STRESS-{d_lbl}] {sc['name']:15s} | ret={row['return_mean']:5.2f}+-{row['return_ci95']:4.2f} "
+                    f"ord={row['orders_mean']:4.2f} coll={row['collisions_mean']:5.1f} msgs={row['msgs_mean']:5.1f}",
+                    flush=True,
+                )
+        ge_ch = stress_scenarios()[0]["channel"]
+        for preset in ["small", "medium", "large", "bottleneck"]:
+            for n_ag in [2, 4, 6, 8]:
+                wh_g = default_wh(preset, n_ag, 120)
+                cell = f"{preset}_N{n_ag}"
+                for det in [True, False]:
+                    t0 = time.perf_counter()
+                    res = eval_variant(var, "best_val", wh_g, ge_ch, num_episodes=4, det=det, eval_threshold=th)
+                    row = summarize(var, "best_val", cell, det, res, time.perf_counter() - t0)
+                    rows_all.append(row)
+                    d_lbl = "DET" if det else "STO"
+                    print(
+                        f"[V31-GEN-{d_lbl}] {cell:14s} | ret={row['return_mean']:5.2f}+-{row['return_ci95']:4.2f} "
+                        f"ord={row['orders_mean']:4.2f} coll={row['collisions_mean']:5.1f} msgs={row['msgs_mean']:5.1f}",
+                        flush=True,
+                    )
+        v31_csv = OUT_DIR / "stage1_v31_e10f_stress_and_gen.csv"
+        with open(v31_csv, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(rows_all[0].keys()))
+            w.writeheader()
+            w.writerows(rows_all)
+        print("Saved v3.1 CSV ->", v31_csv)
+        return
+
+    root_100k = ABL_ROOT / "budget_100k"
+    if args.mode == "stress_100k":
+        rows_s: List[Dict[str, Any]] = []
+        wh_med = default_wh("medium", 4, 120)
+        targets = [
+            ("E7b_gru_stability", "final", 0.24, "v3_E7b_t024"),
+            ("E7b_gru_stability", "final", 0.50, "v3_E7b_t050"),
+            ("E10f_v31_t024", "best_val", 0.24, "v31_E10f_t024"),
+        ]
+        for var, ck, th, lbl in targets:
+            for sc in stress_scenarios():
+                for det in [True, False]:
+                    t0 = time.perf_counter()
+                    res = eval_variant(var, ck, wh_med, sc["channel"], num_episodes=8, det=det, eval_threshold=th, root_dir=root_100k)
+                    row = summarize(lbl, ck, sc["name"], det, res, time.perf_counter() - t0)
+                    rows_s.append(row)
+                    d_lbl = "DET" if det else "STO"
+                    print(
+                        f"[100K-STRESS-{d_lbl}] {lbl:15s} {sc['name']:15s} | ret={row['return_mean']:5.2f}+-{row['return_ci95']:4.2f} "
+                        f"ord={row['orders_mean']:4.2f} coll={row['collisions_mean']:5.1f} msgs={row['msgs_mean']:5.1f} aoi={row['aoi_ms']:5.1f}",
+                        flush=True,
+                    )
+        out_p = OUT_DIR / "budget100k_stress_comparison.csv"
+        with open(out_p, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(rows_s[0].keys()))
+            w.writeheader()
+            w.writerows(rows_s)
+        print("Saved 100k stress CSV ->", out_p)
+        return
+
+    if args.mode == "gen_100k":
+        rows_g: List[Dict[str, Any]] = []
+        ge_ch = stress_scenarios()[0]["channel"]
+        for preset in ["small", "medium", "large", "bottleneck"]:
+            for n_ag in [2, 4, 6, 8]:
+                wh_g = default_wh(preset, n_ag, 120)
+                cell = f"{preset}_N{n_ag}"
+                for det in [True, False]:
+                    t0 = time.perf_counter()
+                    res = eval_variant("E7b_gru_stability", "final", wh_g, ge_ch, num_episodes=6, det=det, eval_threshold=0.24, root_dir=root_100k)
+                    row = summarize("v3_E7b_t024_100k", "final", cell, det, res, time.perf_counter() - t0)
+                    row["preset"] = preset
+                    row["num_agents"] = n_ag
+                    rows_g.append(row)
+                    d_lbl = "DET" if det else "STO"
+                    print(
+                        f"[100K-GEN-{d_lbl}] {cell:14s} | ret={row['return_mean']:5.2f}+-{row['return_ci95']:4.2f} "
+                        f"ord={row['orders_mean']:4.2f} coll={row['collisions_mean']:5.1f} msgs={row['msgs_mean']:5.1f}",
+                        flush=True,
+                    )
+        out_g = OUT_DIR / "budget100k_generalization_16cell.csv"
+        with open(out_g, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(rows_g[0].keys()))
+            w.writeheader()
+            w.writerows(rows_g)
+        print("Saved 100k 16-cell gen CSV ->", out_g)
 
 
 if __name__ == "__main__":

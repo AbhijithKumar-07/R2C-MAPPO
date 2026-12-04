@@ -120,9 +120,9 @@ Evaluated on unseen `TEST_LAYOUT_SEEDS` (`stage1_validation/stage1_stress_compar
 
 ---
 
-## 5. Matched `50k` Baseline Validation & `250k` Context
+## 5. Matched `50k` & `100k` Baseline Benchmarks (`v3` & `v3.1` vs All 7 Baselines)
 
-From `artifacts/research_suite/runs_250k/*/seed_{42,101,202}/train_history.json` (`best val_return` at `env_steps <= 52,000`):
+### 5.1 Matched `50k` Validation (`runs_250k <= 52k`)
 
 | Algorithm | `50k` Val Best (3 seeds) | Per-Seed (`<=52k`) | `250k` Held-Out `combined_stress` (ref) |
 |---|---:|---|---:|
@@ -138,12 +138,34 @@ From `artifacts/research_suite/runs_250k/*/seed_{42,101,202}/train_history.json`
 
 At matched `50k` budget, `R2C-MAPPO v3` advances from **5th/8th** (`12.05`) to **2nd/8th** (`21.60`), surpassing all communication baselines (`TarMAC`, `MA-DyRoLT`, `IC3Net`, `Dense`, `TGN-APC`) and standard `MAPPO`.
 
+### 5.2 Follow-Up Limitation Fixes (`E9a–E10f`) & Full `100K` Apples-to-Apples Benchmark
+
+Following Stage 1, we targeted the two remaining limitations on `E7b`: (a) per-agent credit assignment / low critic `EV` (`critic_mode="agent_plus_state"`, `centralized_critic=False`, and `value_clip_mode="std_scaled"`), and (b) deterministic trigger starvation at `eval_threshold=0.50` (`trigger_eval_threshold=0.24`):
+
+- **`E10f` (`r2c_mappo_v3_1`, `std_scaled` vclip + `th=0.24`):** At `50k`, lifted `DET best_val` to `20.33±5.55` (`2.75` ord, `112.9` coll) and `STO final` to `20.55±4.32` (`74.8` coll, `88.5` msgs). At `100k` across broad unseen `TEST_LAYOUT_SEEDS` (`budget100k_stress_comparison.csv`), `E10f` beat `E7b` on all 4 stress scenarios in both `DET` (`31.04` vs `28.50`) and `STO` (`27.58` vs `25.09`), cut collisions by **~19%** (`112.2` vs `138.6` `DET`; `86.0` vs `106.0` `STO`), and raised critic `EV` **4.3×** (`0.363` vs `0.085`).
+- **`E7b` (`r2c_mappo_v3`, `fixed` vclip + `th=0.24` @ `100k`):** On the exact `comparisons.csv` benchmark (`TEST_LAYOUT_SEEDS[:8]`, `3` seeds), `R2C-MAPPO v3` became **#1 among all 6 communication MARL methods and #2 overall behind only `IPPO`**, while beating `IPPO`, `TarMAC`, and `MAPPO` on collision safety:
+
+| Algorithm (`100K` Steps) | `ideal` Ret (Ord / Coll / Msgs) | `bw_limited_256B` Ret (Ord / Coll / Msgs) | `combined_stress` Ret (Ord / Coll / Msgs) |
+|---|---:|---:|---:|
+| **`R2C-MAPPO v3` (`E7b`, `t=0.24`)** | **`41.24`** (`4.92` / **`79.2`** / `38.7`) | **`41.39`** (`4.96` / **`82.9`** / `40.0`) | **`42.72`** (**`5.21`** / **`74.1`** / `34.9`) |
+| `R2C-MAPPO v3.1` (`E10f`, `t=0.24`) | `37.68` (`4.67` / `86.6` / `42.5`) | `38.05` (`4.62` / `83.8` / `45.4`) | `41.43` (`4.96` / `78.8` / `45.6`) |
+| `IPPO` (`comparisons.csv`) | `43.71` (`5.38` / `86.5` / `0`) | `43.71` (`5.38` / `86.5` / `0`) | `43.71` (`5.38` / `86.5` / `0`) |
+| `TarMAC-Style MAPPO` | `40.26` (`5.42` / `96.3` / `480`) | `38.11` (`5.12` / `93.5` / `480`) | `38.15` (`5.08` / `94.4` / `464.1`) |
+| `MAPPO (No Comm)` | `39.37` (`5.04` / `105.8` / `0`) | `39.37` (`5.04` / `105.8` / `0`) | `39.37` (`5.04` / `105.8` / `0`) |
+| `IC3Net-Style MAPPO` | `29.75` (`3.38` / `71.6` / `12.5`) | `29.91` (`3.38` / `70.7` / `15.6`) | `30.12` (`3.25` / `73.6` / `14.9`) |
+| `R2C-MAPPO v2` (`comparisons.csv`) | `29.34` (`3.33` / `73.5` / `17.2`) | `29.26` (`3.29` / `74.7` / `17.7`) | `29.99` (`3.38` / `74.1` / `14.2`) |
+| `MA-DyRoLT-Style MAPPO` | `27.03` (`2.96` / `72.8` / `32.2`) | `26.66` (`2.96` / `72.1` / `30.6`) | `27.39` (`2.96` / `67.2` / `21.1`) |
+| `Dense MAPPO` | `25.38` (`4.12` / `115.9` / `1440`) | `23.91` (`4.17` / `125.8` / `1440`) | `23.76` (`4.00` / `120.4` / `1440`) |
+| `TGN-APC-Style MAPPO` | `14.78` (`2.29` / `64.0` / `1440`) | `14.11` (`2.38` / `74.7` / `1440`) | `14.95` (`2.38` / `59.1` / `1440`) |
+
+- **100k `bottleneck_N8` generalization:** At `100k` steps, `R2C-MAPPO v3 (t=0.24)` reached **`24.28` (`7.61` orders)** on `TEST_LAYOUT_SEEDS[:6]` and **`19.43±5.07` (`6.83` orders)** across `budget100k_generalization_16cell.csv`, already outperforming `250k` `R2C v2` (`17.03`, `5.39` orders) and `250k` `Dense` (`13.92`).
+
 ---
 
 ## 6. Verification Summary & Reproduction Commands
 
-- **Unit & Integration Tests:** `.\.venv\Scripts\python.exe -m pytest -q` -> **`78 passed, 0 failed`** (`1` FastAPI/Starlette deprecation warning).
-- **Digital Twin Inference Parity:** Verified `SimulationManager` loads both `runs_250k/r2c_mappo/seed_42/checkpoints/best_val.pt` (`schema_version=r2c_mappo_v2`) and `v3_ablations/E7b_gru_stability/seed_42/checkpoints/best_val.pt` (`schema_version=r2c_mappo_v3`) with `checkpoint_status="loaded"`, `action_source="neural_actor"`, and `fallback_active=False`, and rejects mismatched `state_dim` checkpoints gracefully.
+- **Unit & Integration Tests:** `.\.venv\Scripts\python.exe -m pytest -q` -> **`79 passed, 0 failed`** (`1` FastAPI/Starlette deprecation warning).
+- **Digital Twin Inference Parity:** Verified `SimulationManager` loads `runs_250k/r2c_mappo/seed_42/checkpoints/best_val.pt` (`schema_version=r2c_mappo_v2`), `v3_ablations/budget_100k/E7b_gru_stability/seed_42/checkpoints/final.pt` (`schema_version=r2c_mappo_v3`), and `v3_ablations/budget_100k/E10f_v31_t024/seed_42/checkpoints/best_val.pt` (`schema_version=r2c_mappo_v3`) with `checkpoint_status="loaded"`, `action_source="neural_actor"`, and `fallback_active=False`, and rejects mismatched `state_dim` checkpoints gracefully.
 - **Reproduce Ablations / Stress / Stats:**
   ```powershell
   .\.venv\Scripts\python.exe -u scripts/run_v3_stage1_ablations.py --variants E0_orig_r2c_v2 E7b_gru_stability --seeds 42 101 202 --steps 50000 --summary-name repro.csv

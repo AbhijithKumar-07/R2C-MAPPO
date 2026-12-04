@@ -330,7 +330,39 @@ def test_smooth_risk_urgency_avoids_negative_zscore_saturation_and_sim_checks_st
     assert v3_preset.use_temporal_gru is True
     assert v3_preset.use_value_clip is True
     assert v3_preset.value_clip_mode == "fixed"
+    assert v3_preset.trigger_eval_threshold == 0.24
     assert v3_preset.lr_schedule == "cosine"
+    v31_preset = R2CConfig.preset("r2c_mappo_v3_1", obs_dim=47, state_dim=88, max_agents=8)
+    assert v31_preset.value_clip_mode == "std_scaled" and v31_preset.trigger_eval_threshold == 0.24
     # Verify v2 preset remains untouched
     v2_preset = R2CConfig.preset("r2c_mappo", obs_dim=47, state_dim=88, max_agents=8)
     assert v2_preset.cache_mode == "latent" and v2_preset.lr_schedule == "constant"
+
+
+def test_agent_plus_state_critic_per_agent_values_and_checkpoint_roundtrip(tmp_path):
+    """Verify critic_mode='agent_plus_state' produces distinct per-agent values and roundtrips state_rms."""
+    cfg = R2CConfig.preset("r2c_mappo_v3", obs_dim=47, state_dim=88, max_agents=8)
+    cfg.critic_mode = "agent_plus_state"
+    policy = R2CMAPPOPolicy(cfg)
+
+    rng = np.random.default_rng(7)
+    obs = rng.normal(size=(2, 8, 47)).astype(np.float32)
+    state = rng.normal(size=(2, 88)).astype(np.float32)
+    masks = np.zeros((2, 8), dtype=np.float32)
+    masks[:, :4] = 1.0
+
+    # Update state_rms & obs_rms cleanly
+    policy.normalize_obs(obs, update=True, active_mask=masks)
+    policy.normalize_state(state, update=True)
+    vals = policy.compute_values(obs, state, masks)
+    assert vals.shape == (2, 8)
+    # Active slots 0..3 must have distinct per-agent values; padded slots 4..7 must be masked to 0.0
+    assert not np.allclose(vals[0, 0], vals[0, 1])
+    assert np.allclose(vals[:, 4:], 0.0)
+
+    ckpt_path = tmp_path / "agent_state_v3.pt"
+    policy.save_checkpoint(ckpt_path)
+    reloaded = R2CMAPPOPolicy.load_checkpoint(ckpt_path)
+    assert np.allclose(reloaded.state_rms.mean, policy.state_rms.mean)
+    vals_re = reloaded.compute_values(obs, state, masks)
+    assert np.allclose(vals, vals_re, atol=1e-5)

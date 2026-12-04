@@ -85,6 +85,7 @@ class R2CConfig:
     expose_risk_to_actor: bool = False
     use_residual_mlp: bool = False
     use_smooth_risk_urgency: bool = False
+    critic_mode: str = "global"  # "global" | "agent_plus_state"
     use_value_clip: bool = False
     value_clip_mode: str = "fixed"  # "fixed" (cfg.clip_param) | "std_scaled"
     lr_schedule: str = "constant"  # "constant" | "cosine"
@@ -236,6 +237,22 @@ class R2CConfig:
                 use_temporal_gru=True,
                 use_value_clip=True,
                 value_clip_mode="fixed",
+                trigger_eval_threshold=0.24,
+                lr_schedule="cosine",
+                **base,
+            )
+        if alg in ("r2c_mappo_v3_1", "r2c_v3_1"):
+            return cls(
+                algorithm_name="r2c_mappo_v3_1",
+                use_unnorm_freshness_gate=True,
+                cache_decay_alpha=0.35,
+                cache_max_age_steps=5,
+                use_kinematic_fusion=True,
+                cache_mode="raw_reencode",
+                use_temporal_gru=True,
+                use_value_clip=True,
+                value_clip_mode="std_scaled",
+                trigger_eval_threshold=0.24,
                 lr_schedule="cosine",
                 **base,
             )
@@ -254,8 +271,9 @@ class R2CMAPPOPolicy:
         self.device = device
         self.name = config.algorithm_name
 
-        # Observation normalizer
+        # Observation & global-state normalizers
         self.obs_rms = RunningMeanStd((config.obs_dim,))
+        self.state_rms = RunningMeanStd((config.state_dim,))
 
         # Component 1: Temporal Encoder & Risk Estimator
         self.temporal_encoder = TemporalContextEncoder(
@@ -330,8 +348,13 @@ class R2CMAPPOPolicy:
             hidden_dim=128,
         ).to(device)
 
-        # Critic: global state s_t (CTDE) or local obs (IPPO)
-        critic_in_dim = config.state_dim if config.centralized_critic else config.obs_dim
+        # Critic: [norm_obs_i, norm_state] (agent-conditioned CTDE), global state s_t, or local obs (IPPO)
+        if config.centralized_critic and config.critic_mode == "agent_plus_state":
+            critic_in_dim = config.obs_dim + config.state_dim
+        elif config.centralized_critic:
+            critic_in_dim = config.state_dim
+        else:
+            critic_in_dim = config.obs_dim
         self.critic = CentralizedValueCritic(state_dim=critic_in_dim, hidden_dim=128).to(device)
 
         # Optimizers
@@ -436,6 +459,34 @@ class R2CMAPPOPolicy:
         elif update:
             self.obs_rms.update(obs)
         return self.obs_rms.normalize(obs, update=False)
+
+    def normalize_state(self, state: np.ndarray, update: bool = False) -> np.ndarray:
+        if not self.config.normalize_obs:
+            return state.astype(np.float32)
+        if update:
+            self.state_rms.update(state)
+        return self.state_rms.normalize(state, update=False)
+
+    def _compute_critic_values_np(
+        self,
+        norm_obs_t: torch.Tensor,
+        state_batch: np.ndarray,
+        E: int,
+        N: int,
+        update_state_rms: bool = False,
+    ) -> np.ndarray:
+        """Evaluates critic values (E, N) cleanly for global, agent_plus_state, or IPPO modes."""
+        if not self.config.centralized_critic:
+            return self.critic(norm_obs_t).squeeze(-1).cpu().numpy().reshape(E, N).astype(np.float32)
+        if self.config.critic_mode == "agent_plus_state":
+            norm_st = self.normalize_state(state_batch, update=update_state_rms)
+            norm_st_rep = np.repeat(norm_st[:, None, :], N, axis=1).reshape(E * N, -1)
+            st_t = torch.as_tensor(norm_st_rep, dtype=torch.float32, device=self.device)
+            critic_in = torch.cat([norm_obs_t, st_t], dim=-1)
+            return self.critic(critic_in).squeeze(-1).cpu().numpy().reshape(E, N).astype(np.float32)
+        st_t = torch.as_tensor(state_batch, dtype=torch.float32, device=self.device)
+        val_e = self.critic(st_t).squeeze(-1).cpu().numpy()
+        return np.repeat(val_e[:, None], N, axis=1).astype(np.float32)
 
     def step_communication_and_act(
         self,
@@ -674,13 +725,10 @@ class R2CMAPPOPolicy:
                 rec_lp_t = torch.zeros(B, dtype=torch.float32, device=self.device)
                 messages_t = torch.zeros(B, self.config.message_dim, device=self.device)
 
-            # Critic value V(s) or V(o_i)
-            if self.config.centralized_critic:
-                st_t = torch.as_tensor(state_batch, dtype=torch.float32, device=self.device)
-                val_e = self.critic(st_t).squeeze(-1).cpu().numpy()  # (E,)
-                values_np = np.repeat(val_e[:, None], N, axis=1).astype(np.float32)
-            else:
-                values_np = self.critic(obs_t).squeeze(-1).cpu().numpy().reshape(E, N).astype(np.float32)
+            # Critic value V(s), V(o_i, s), or V(o_i)
+            values_np = self._compute_critic_values_np(
+                obs_t, state_batch, E, N, update_state_rms=update_norm
+            )
 
         actions_np = actions_t.cpu().numpy().reshape(E, N, self.config.action_dim).astype(np.float32) * active_masks[..., None]
         action_lp_np = action_lp_t.cpu().numpy().reshape(E, N).astype(np.float32) * active_masks
@@ -781,13 +829,9 @@ class R2CMAPPOPolicy:
     def compute_values(self, obs_batch: np.ndarray, state_batch: np.ndarray, active_masks: np.ndarray) -> np.ndarray:
         E, N, _ = obs_batch.shape
         with torch.no_grad():
-            if self.config.centralized_critic:
-                st_t = torch.as_tensor(state_batch, dtype=torch.float32, device=self.device)
-                val_e = self.critic(st_t).squeeze(-1).cpu().numpy()
-                return np.repeat(val_e[:, None], N, axis=1).astype(np.float32) * active_masks
             norm_obs = self.normalize_obs(obs_batch, update=False)
             obs_t = torch.as_tensor(norm_obs.reshape(E * N, -1), dtype=torch.float32, device=self.device)
-            return self.critic(obs_t).squeeze(-1).cpu().numpy().reshape(E, N).astype(np.float32) * active_masks
+            return self._compute_critic_values_np(obs_t, state_batch, E, N, update_state_rms=False) * active_masks
 
     def train_step(self, buffer: MaskedMultiAgentRolloutBuffer) -> Dict[str, float]:
         """
@@ -803,6 +847,13 @@ class R2CMAPPOPolicy:
         entropies: List[float] = []
 
         cfg = self.config
+        if cfg.centralized_critic and cfg.critic_mode == "agent_plus_state" and cfg.normalize_obs:
+            st_mean_t = torch.as_tensor(self.state_rms.mean, dtype=torch.float32, device=self.device)
+            st_std_t = torch.sqrt(torch.as_tensor(self.state_rms.var, dtype=torch.float32, device=self.device) + 1e-8)
+            st_clip = float(self.state_rms.clip)
+        else:
+            st_mean_t = st_std_t = None
+            st_clip = 10.0
         for _ in range(cfg.ppo_epochs):
             for batch in buffer.get_generator(cfg.batch_size):
                 obs = batch["obs"]
@@ -934,8 +985,16 @@ class R2CMAPPOPolicy:
                 self.actor_optimizer.step()
                 self.comm_optimizer.step()
 
-                # Critic update (with optional PPO value clipping)
-                critic_inp = states if cfg.centralized_critic else obs
+                # Critic update (with optional agent-specific [obs_i, norm_state] & PPO value clipping)
+                if cfg.centralized_critic and cfg.critic_mode == "agent_plus_state":
+                    norm_st = (
+                        torch.clamp((states - st_mean_t) / st_std_t, -st_clip, st_clip)
+                        if st_mean_t is not None
+                        else states
+                    )
+                    critic_inp = torch.cat([obs, norm_st], dim=-1)
+                else:
+                    critic_inp = states if cfg.centralized_critic else obs
                 values = self.critic(critic_inp).squeeze(-1)
                 if cfg.use_value_clip and "old_values" in batch:
                     old_vals = batch["old_values"]
@@ -1012,6 +1071,7 @@ class R2CMAPPOPolicy:
             or self.config.router_min_k_when_triggered > 0
             or self.config.use_residual_mlp
             or self.config.use_smooth_risk_urgency
+            or self.config.critic_mode != "global"
             or self.config.use_value_clip
             or self.config.lr_schedule != "constant"
         )
@@ -1020,6 +1080,7 @@ class R2CMAPPOPolicy:
                 "schema_version": "r2c_mappo_v3" if is_v3 else "r2c_mappo_v2",
                 "config": asdict(self.config),
                 "obs_rms": self.obs_rms.state_dict(),
+                "state_rms": self.state_rms.state_dict(),
                 "temporal_encoder": self.temporal_encoder.state_dict(),
                 "risk_estimator": self.risk_estimator.state_dict(),
                 "event_trigger": self.event_trigger.state_dict(),
@@ -1053,6 +1114,8 @@ class R2CMAPPOPolicy:
         cfg = R2CConfig(**ckpt["config"])
         policy = cls(cfg, device=device)
         policy.obs_rms.load_state_dict(ckpt["obs_rms"])
+        if ckpt.get("state_rms") is not None:
+            policy.state_rms.load_state_dict(ckpt["state_rms"])
         policy.temporal_encoder.load_state_dict(ckpt["temporal_encoder"])
         policy.risk_estimator.load_state_dict(ckpt["risk_estimator"])
         policy.event_trigger.load_state_dict(ckpt["event_trigger"])
