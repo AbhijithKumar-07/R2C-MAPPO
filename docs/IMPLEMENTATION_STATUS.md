@@ -19,4 +19,5 @@
 | Phase 10 | Digital Twin API & Frontend Integration | **Complete** | `SimulationManager` strict `obs_dim`/`state_dim` checks, `fallback_active` telemetry, Next.js 15 build |
 | Phase 11 | Deep Audit & `R2C-MAPPO v3 / v3.1` Ablations (`E0–E10f`) | **Complete** | `28+` 3-seed `50K` experiments + `100K`/`250K` validations; `v3` beat `v2` on `16/16` cells (`p < 1e-6`) |
 | Phase 12 | Sparsity Refinement (`v3.2`) & Full `500K` Campaign | **Complete** | All `7` baselines + `R2C v3.1` + `v3.2` completed `500,736` steps (`evaluation_500k_v3/`); `R2C v3.1` ranked **#1** (`53.51` ret, `10.7` msgs/ep) |
-| Phase 13 | Final QA, Docs & `main` Consolidation | **Complete** | `pytest -q`: **79 passed, 1 warning**; `SimulationManager` parity on `500K` `v3.1`/`v3.2`; merged into `main` |
+| Phase 13 | Final QA, Docs & `main` Consolidation | **Complete** | `pytest -q`: **79 passed**; `SimulationManager` parity on `500K` `v3.1`/`v3.2`; merged into `main` |
+| Phase 14 | Bottleneck `N=6` Stress Proof & `v4` R&D (`E11a–E11f`) | **Complete** | `R2C v3.1` ranked **#1 across all `7` `bottleneck N=6` regimes** (`43.84 @ 1.000 PDR` `bw_256B`); `v4` `50K` ablations + `80` passing tests documented |

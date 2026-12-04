@@ -84,10 +84,17 @@ class SimulationManager:
 
         # Auto-discover best_val.pt for requested algorithm in artifacts/ if policy_mode == "trained"
         candidates = [
+            ROOT_DIR / "artifacts" / "research_suite" / "runs_500k" / algorithm / "seed_42" / "checkpoints" / "final.pt",
             ROOT_DIR / "artifacts" / "research_suite" / "runs" / algorithm / "seed_42" / "checkpoints" / "best_val.pt",
             ROOT_DIR / "artifacts" / "runs" / algorithm / "checkpoints" / "best_val.pt",
             ROOT_DIR / "artifacts" / "runs" / f"{algorithm}_curve_v2" / "checkpoints" / "best_val.pt",
         ]
+        if algorithm in ("r2c_mappo_v3_1", "r2c_v3_1"):
+            candidates.insert(0, ROOT_DIR / "artifacts" / "research_suite" / "v3_ablations" / "budget_500k" / "E10f_v31_t024" / "seed_42" / "checkpoints" / "final.pt")
+        elif algorithm in ("r2c_mappo_v3_2", "r2c_v3_2"):
+            candidates.insert(0, ROOT_DIR / "artifacts" / "research_suite" / "v3_ablations" / "budget_500k" / "E10g_v32_sparse" / "seed_42" / "checkpoints" / "final.pt")
+        elif algorithm in ("r2c_mappo_v4", "r2c_v4"):
+            candidates.insert(0, ROOT_DIR / "artifacts" / "research_suite" / "v3_ablations" / "E11c_v4_full" / "seed_42" / "checkpoints" / "final.pt")
         for c in candidates:
             if c.exists():
                 return c
@@ -183,9 +190,12 @@ class SimulationManager:
             "use_adaptive_topk": loaded.config.use_adaptive_topk,
             "cache_mode": loaded.config.cache_mode,
             "use_kinematic_fusion": loaded.config.use_kinematic_fusion,
+            "use_intent_kinematics": loaded.config.use_intent_kinematics,
+            "use_sender_need_trigger": loaded.config.use_sender_need_trigger,
+            "use_lagrangian_rate_constraint": loaded.config.use_lagrangian_rate_constraint,
             "expose_risk_to_actor": loaded.config.expose_risk_to_actor,
             "critic_mode": loaded.config.critic_mode,
-            "schema_version": "r2c_mappo_v3" if (loaded.config.use_kinematic_fusion or loaded.config.expose_risk_to_actor or loaded.config.use_unnorm_freshness_gate or loaded.config.critic_mode != "global") else "r2c_mappo_v2",
+            "schema_version": loaded.schema_version,
         }
         if self.env is not None:
             self._init_policy_buffers()

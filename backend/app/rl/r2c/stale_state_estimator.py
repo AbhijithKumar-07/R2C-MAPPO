@@ -77,6 +77,7 @@ class StaleStateContextProjector(nn.Module):
         context_dim: int = 16,
         use_aoi_features: bool = True,
         kinematic_dim: int = 0,
+        use_deep_projector: bool = False,
     ):
         super().__init__()
         self.message_dim = message_dim
@@ -84,12 +85,24 @@ class StaleStateContextProjector(nn.Module):
         self.raw_context_dim = message_dim + 4 + self.kinematic_dim
         self.context_dim = context_dim
         self.use_aoi_features = use_aoi_features
+        self.use_deep_projector = bool(use_deep_projector)
 
-        self.proj = nn.Sequential(
-            nn.Linear(self.raw_context_dim, context_dim),
-            nn.LayerNorm(context_dim),
-            nn.Tanh(),
-        )
+        if self.use_deep_projector:
+            hid = max(context_dim, 32)
+            self.proj = nn.Sequential(
+                nn.Linear(self.raw_context_dim, hid),
+                nn.LayerNorm(hid),
+                nn.Tanh(),
+                nn.Linear(hid, context_dim),
+                nn.LayerNorm(context_dim),
+                nn.Tanh(),
+            )
+        else:
+            self.proj = nn.Sequential(
+                nn.Linear(self.raw_context_dim, context_dim),
+                nn.LayerNorm(context_dim),
+                nn.Tanh(),
+            )
         self.apply(init_weights)
 
     def forward(self, raw_comm_context: torch.Tensor) -> torch.Tensor:

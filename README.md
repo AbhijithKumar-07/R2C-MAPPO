@@ -90,6 +90,21 @@ Evaluated identically across `3` seeds `[42, 101, 202]` (`500,736` steps/seed) i
 - **Stage 1 `v3` (`E7b`) vs. `v2` (`E0`, `stage1_stats.json`):** Beat `v2` on **16/16 unseen generalization cells** in both `DET` (`+9.83`, `p < 1e-6`, Cohen's `d = 2.26`) and `STO` (`+6.50`, `p = 1e-6`, `d = 2.04`), and across all 4 stress scenarios (`+11.30 DET`, `p = 3.1e-5`, `d = 1.95`; `+7.69 STO`, `p = 6.2e-5`, `d = 1.81`).
 - **`500K` `v3.1` vs. Communicating Baselines (`statistical_tests_500k_final.json`):** Large effect sizes on `default_ge` over `Dense MAPPO` (`+9.39`, `p = 0.0166`, `d = 4.42`), `MA-DyRoLT` (`+16.39`, `p = 0.0209`, `d = 3.93`), `IC3Net` (`+14.02`, `p = 0.0320`, `d = 3.15`), `MAPPO` (`+5.01`, `p = 0.0329`, `d = 3.10`), `TGN-APC` (`+25.09`, `p = 0.0401`, `d = 2.80`), and `TarMAC` (`+5.55`, `d = 1.00`, `-97.6%` messages).
 
+### 3.4 Bottleneck `N=6` Stress Benchmark (`evaluation_500k_bottleneck/`, Existing `500K` Models)
+
+To test congested multi-AMR coordination beyond unconstrained `medium N=4`, we evaluated all `9` completed `500K` `final.pt` models (`3` seeds × `6` held-out eps) across `7` `bottleneck N=6` regimes in [bottleneck_stress_final.csv](artifacts/research_suite/evaluation_500k_bottleneck/bottleneck_stress_final.csv):
+
+- **`R2C-MAPPO v3.1 (th=0.65)` ranked #1 in ALL `7` `bottleneck N=6` regimes (`42.58–49.89` return):**
+  - **`bn_N6_ideal`:** **`43.93 ± 0.42`** (`8.11` orders, `143.8` coll, **`11.2` msgs**) vs `IPPO` (`39.76 ± 4.92`, `165.4` coll), `TarMAC` (`36.12 ± 3.62`, `720.0` msgs), `MAPPO` (`32.83`), `Dense` (`24.73`, `3600.0` msgs).
+  - **`bn_N6_bw_256B`:** **`43.84 ± 0.24`** (`11.0` msgs, **`1.000` PDR**) vs `IPPO` (`39.76`), `TarMAC` (`37.54`, `0.500` PDR), `MA-DyRoLT` (`29.50`), `Dense` (`19.34`, `0.100` PDR, `+24.51`, `p = 0.0077`, `holm = 0.0463`, `d = 6.54`), and `TGN-APC` (`10.71`, `0.100` PDR, `+33.13`, `p = 0.0048`, `holm = 0.0333`, `d = 8.34`).
+  - **`bn_N6_occluded_ge` / `occluded_stress` (`sensor_range=0.35, lidar_range=0.28`):** **`49.89 ± 1.41`** / **`49.87 ± 1.25`** with **`5.0–6.3` msgs/ep**, ahead of `IPPO` (`47.99`), `TarMAC` (`44.76 / 41.87`), and `Dense` (`29.27 / 30.37`).
+
+### 3.5 Experimental `R2C-MAPPO v4` Findings (`50K` Ablations `E11a–E11f`)
+
+We also designed, implemented, and tested an experimental **`r2c_mappo_v4`** branch ([r2c_mappo_v4_design_and_ablation.md](artifacts/research_suite/reports/r2c_mappo_v4_design_and_ablation.md)) adding `use_e2e_raw_comm_grad`, zero-byte peer waypoint intent (`use_intent_kinematics`), sender-need trigger features (`use_sender_need_trigger`), and a Lagrangian rate controller (`use_lagrangian_rate_constraint`). Across `6` controlled `50K` 3-seed ablations (`E11a–E11f`):
+- **Controlled collision-saving proof:** Enabling `3.9–89.2` sparse `STO` msgs/ep cut collisions by **`-28.8%` to `-39.1%`** across every variant relative to `0`-msg `DET` rollouts (`90.4–95.6` vs `134.2–154.8` collisions), and `E11e` (`+intent +E2E grad`) beat matched `E11d` (`+3.29 DET` / `+3.13 STO` return).
+- **Why `v3.1` remains the primary champion:** At `50K`, `E10f` (`v3.1`) remained stronger (`19.50 DET`, `20.55 STO`, `74.8` collisions) because decoupled self-supervised `decode_aux` + unpenalized early trigger exploration avoids compressing `gate_probs` below deterministic thresholds (`0.30–0.50`).
+
 ---
 
 ## 4. Repository Structure
@@ -118,13 +133,15 @@ R2C-MAPPO/
 │   ├── run_v3_stage1_ablations.py  # Controlled Stage 1 / multi-budget v3 ablation runner
 │   ├── evaluate_v3_stage1_suite.py # DET/STO stress, 16-cell, and paired statistical tests
 │   ├── evaluate_500k_complete.py   # Complete 9-model 500K benchmark & generalization evaluator
+│   ├── evaluate_bottleneck_stress.py # Bottleneck N=6 channel & occluded-sensing 500K stress evaluator
 │   ├── evaluate_campaign.py   # 250K/500K campaign comparison runner
 │   └── verify_trained_policy.py    # Checkpoint inference sanity verifier
 ├── artifacts/research_suite/
 │   ├── evaluation_250k/       # 250K baseline + v2 CSVs/JSONs
 │   ├── evaluation_500k_v3/    # Complete 500K comparisons (final & best_val), 16-cell gen, paired stats
-│   ├── v3_ablations/          # 50K E0-E10f, 100K/250K/500K progression CSVs & histories, stage1_validation/
-│   └── reports/               # Deep diagnosis & full architecture audit reports
+│   ├── evaluation_500k_bottleneck/ # Bottleneck N=6 stress & occluded-sensing 500K CSVs/stats
+│   ├── v3_ablations/          # 50K E0-E11f, 100K/250K/500K progression CSVs & histories, stage1_validation/
+│   └── reports/               # Deep diagnosis, full v3 audit, and v4 loophole & ablation reports
 └── docs/                      # Architecture, research method, benchmark suite, protocol & reports
 ```
 
@@ -132,7 +149,7 @@ R2C-MAPPO/
 
 ## 5. Verification & Reproduction Commands
 
-- **Automated Test Suite:** `.\.venv\Scripts\python.exe -m pytest -q` -> **`79 passed, 1 warning`** (FastAPI/Starlette deprecation warning).
+- **Automated Test Suite:** `.\.venv\Scripts\python.exe -m pytest -q` -> **`80 passed, 1 warning`** (FastAPI/Starlette deprecation warning).
 - **Digital Twin Inference Parity:** `SimulationManager` verified loading `500K` `E10f_v31_t024` and `E10g_v32_sparse` checkpoints with `checkpoint_status="loaded"`, `action_source="neural_actor"`, and `fallback_active=False`, and rejecting mismatched `state_dim` checkpoints gracefully.
 
 ```powershell

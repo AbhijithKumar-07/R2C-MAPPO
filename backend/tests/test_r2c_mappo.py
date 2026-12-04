@@ -375,3 +375,65 @@ def test_agent_plus_state_critic_per_agent_values_and_checkpoint_roundtrip(tmp_p
     assert np.allclose(reloaded.state_rms.mean, policy.state_rms.mean)
     vals_re = reloaded.compute_values(obs, state, masks)
     assert np.allclose(vals, vals_re, atol=1e-5)
+
+
+def test_r2c_mappo_v4_e2e_intent_lagrangian_and_sim_parity(tmp_path: Path):
+    """Verify R2C-MAPPO v4 preset, sender-need trigger, E2E raw_encoder grads, Lagrangian dual update, and Digital Twin parity."""
+    from backend.app.core.simulation_manager import SimulationManager
+
+    v4_cfg = R2CConfig.preset("r2c_mappo_v4", obs_dim=47, state_dim=88, max_agents=8)
+    assert v4_cfg.comm_context_dim == 16
+    assert v4_cfg.use_intent_kinematics is True
+    assert v4_cfg.use_e2e_raw_comm_grad is True
+    assert v4_cfg.use_sender_need_trigger is True
+    assert v4_cfg.use_lagrangian_rate_constraint is True
+
+    pol = R2CMAPPOPolicy(v4_cfg)
+    assert pol.raw_comm_context_dim == 28  # 12 msg + 4 AoI/rel + 12 intent kinematics
+    assert pol.event_trigger.trigger_extra_dim == 10
+
+    init_lam = pol.comm_dual_lambda
+    assert pol.update_dual_rate(0.40) > init_lam
+    high_lam = pol.comm_dual_lambda
+    assert pol.update_dual_rate(0.01) < high_lam
+
+    cfg_v4 = TrainRunConfig(
+        experiment_name="v4_smoke",
+        algorithm="r2c_mappo_v4",
+        seed=42,
+        total_env_steps=96,
+        num_envs=2,
+        rollout_steps=24,
+        eval_interval_updates=2,
+        eval_episodes=1,
+        checkpoint_interval_updates=2,
+        output_dir=str(tmp_path / "v4"),
+        warehouse=WarehouseConfig(num_agents=3, max_agents=8, max_steps=30, layout_preset="small"),
+        channel=ChannelConfig(channel_mode="gilbert_elliott", delay_ms_choices=(0.0, 50.0)),
+    )
+    trainer = HeadlessMARLTrainer(cfg_v4)
+    tr = trainer.train()
+    assert "comm_dual_lambda" in tr["history"][-1]
+    v4_ckpt = Path(tr["best_checkpoint"])
+    raw_ckpt = torch.load(v4_ckpt, map_location="cpu", weights_only=False)
+    assert raw_ckpt["schema_version"] == "r2c_mappo_v4"
+
+    reloaded = R2CMAPPOPolicy.load_checkpoint(v4_ckpt, load_optimizers=False)
+    assert reloaded.config.algorithm_name == "r2c_mappo_v4"
+
+    mgr = SimulationManager()
+    st_v4 = mgr.start_session(
+        algorithm="r2c_mappo_v4",
+        num_agents=3,
+        layout_preset="small",
+        random_seed=1001,
+        policy_mode="trained",
+        checkpoint_path=str(v4_ckpt),
+    )
+    assert st_v4["checkpoint_status"] == "loaded"
+    assert st_v4["action_source"] == "neural_actor"
+    assert st_v4["fallback_active"] is False
+    assert st_v4["loaded_model_metadata"]["schema_version"] == "r2c_mappo_v4"
+    frame = mgr.step_once()
+    assert frame["action_source"] == "neural_actor" and frame["fallback_active"] is False
+    mgr.stop_session()

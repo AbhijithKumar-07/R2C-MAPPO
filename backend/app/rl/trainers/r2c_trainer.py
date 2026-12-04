@@ -141,6 +141,8 @@ class HeadlessMARLTrainer:
             hidden_dim=self.policy.config.hidden_dim,
             comm_context_dim=self.policy.raw_comm_context_dim,
             max_recipients=self.policy.config.max_recipients,
+            max_cached_peers=self.policy.config.max_recipients,
+            raw_msg_dim=self.policy.config.message_dim,
             device=self.device,
             gamma=self.policy.config.gamma,
             gae_lambda=self.policy.config.gae_lambda,
@@ -329,6 +331,9 @@ class HeadlessMARLTrainer:
                     candidate_feats=step_out["candidate_feats"],
                     candidate_masks=step_out["candidate_masks"],
                     comm_contexts=step_out["raw_comm_contexts"],
+                    cached_raw_slots=step_out.get("cached_raw_slots"),
+                    cached_raw_weights=step_out.get("cached_raw_weights"),
+                    tx_staleness=step_out.get("tx_staleness"),
                     delta_obs=step_out["delta_obs"],
                     hidden_states=step_input_hidden,
                     risk_targets=risk_targets,
@@ -343,8 +348,11 @@ class HeadlessMARLTrainer:
             # Bootstrap value at horizon end
             next_vals = self.policy.compute_values(obs_b, state_b, mask_b)
             self.buffer.compute_gae(next_vals, np.zeros((E, N), dtype=np.float32))
-            self.policy.update_lr_schedule(total_env_steps / max(float(self.cfg.total_env_steps), 1.0))
+            train_progress = total_env_steps / max(float(self.cfg.total_env_steps), 1.0)
+            self.policy.update_lr_schedule(train_progress)
             losses = self.policy.train_step(self.buffer)
+            rollout_comm_rate = float(rollout_triggers / max(rollout_active_robot_steps, 1))
+            dual_lambda = self.policy.update_dual_rate(rollout_comm_rate, progress=train_progress)
             if self.policy.config.invalidate_cache_on_update:
                 for c in self.caches:
                     c.invalidate_all()
@@ -394,7 +402,8 @@ class HeadlessMARLTrainer:
                 "mean_attempted_msgs": round(mean_att_msgs, 2),
                 "mean_gate_prob": round(float(np.mean(rollout_gate_probs)) if rollout_gate_probs else 0.0, 4),
                 "mean_k_selected": round(float(np.mean(rollout_k_vals)) if rollout_k_vals else 0.0, 3),
-                "comm_rate": round(float(rollout_triggers / max(rollout_active_robot_steps, 1)), 4),
+                "comm_rate": round(rollout_comm_rate, 4),
+                "comm_dual_lambda": round(dual_lambda, 4),
                 "mean_comm_cost": round(mean_comm_cost, 4),
                 "mean_aoi_ms": round(mean_aoi_ms, 2),
             }

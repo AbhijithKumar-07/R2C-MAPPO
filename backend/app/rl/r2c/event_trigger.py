@@ -30,10 +30,12 @@ class RiskInfoEventTrigger(nn.Module):
         risk_prior_coef: float = 0.0,
         risk_prior_ref: float = 0.25,
         eval_threshold: float = 0.5,
+        use_sender_need: bool = False,
     ):
         super().__init__()
         self.hidden_dim = hidden_dim
-        self.trigger_extra_dim = trigger_extra_dim
+        self.use_sender_need = bool(use_sender_need)
+        self.trigger_extra_dim = 10 if self.use_sender_need else trigger_extra_dim
         self.min_cooldown_steps = max(int(min_cooldown_steps), 0)
         self.use_event_trigger = use_event_trigger
         self.risk_prior_coef = float(risk_prior_coef)
@@ -41,7 +43,7 @@ class RiskInfoEventTrigger(nn.Module):
         self.eval_threshold = float(eval_threshold)
 
         self.net = nn.Sequential(
-            nn.Linear(hidden_dim + trigger_extra_dim, 32),
+            nn.Linear(hidden_dim + self.trigger_extra_dim, 32),
             nn.LayerNorm(32),
             nn.Tanh(),
             nn.Linear(32, 1),
@@ -62,20 +64,23 @@ class RiskInfoEventTrigger(nn.Module):
         mean_uncertainty: torch.Tensor,
         mean_link_rel: torch.Tensor,
         cooldown_ready: torch.Tensor,
+        sender_need_feats: torch.Tensor | None = None,
     ) -> torch.Tensor:
         novelty = torch.clamp(delta_obs, 0.0, 5.0) / 5.0
-        extra = torch.cat(
-            [
-                risk_score,
-                risk_uncertainty,
-                novelty,
-                mean_aoi_norm,
-                mean_uncertainty,
-                mean_link_rel,
-                cooldown_ready,
-            ],
-            dim=-1,
-        )
+        parts = [
+            risk_score,
+            risk_uncertainty,
+            novelty,
+            mean_aoi_norm,
+            mean_uncertainty,
+            mean_link_rel,
+            cooldown_ready,
+        ]
+        if self.use_sender_need:
+            if sender_need_feats is None:
+                sender_need_feats = torch.zeros(latent.shape[0], 3, dtype=torch.float32, device=latent.device)
+            parts.append(sender_need_feats)
+        extra = torch.cat(parts, dim=-1)
         return torch.cat([latent, extra], dim=-1)
 
     def forward(
@@ -90,6 +95,7 @@ class RiskInfoEventTrigger(nn.Module):
         cooldown_ready: torch.Tensor,
         deterministic: bool = False,
         eval_threshold: float | None = None,
+        sender_need_feats: torch.Tensor | None = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         Returns:
@@ -107,6 +113,7 @@ class RiskInfoEventTrigger(nn.Module):
         inp = self.build_input(
             latent, risk_score, risk_uncertainty, delta_obs,
             mean_aoi_norm, mean_uncertainty, mean_link_rel, cooldown_ready,
+            sender_need_feats=sender_need_feats,
         )
         logits = self.net(inp)
         if self.risk_prior_coef != 0.0:
@@ -142,14 +149,19 @@ class RiskInfoEventTrigger(nn.Module):
         mean_link_rel: torch.Tensor,
         cooldown_ready: torch.Tensor,
         decisions: torch.Tensor,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        sender_need_feats: torch.Tensor | None = None,
+        return_probs: bool = False,
+    ) -> Tuple[torch.Tensor, ...]:
         if not self.use_event_trigger:
             zeros = torch.zeros(latent.shape[0], dtype=torch.float32, device=latent.device)
+            if return_probs:
+                return zeros, zeros, torch.ones_like(zeros)
             return zeros, zeros
 
         inp = self.build_input(
             latent, risk_score, risk_uncertainty, delta_obs,
             mean_aoi_norm, mean_uncertainty, mean_link_rel, cooldown_ready,
+            sender_need_feats=sender_need_feats,
         )
         logits = self.net(inp)
         if self.risk_prior_coef != 0.0:
@@ -159,4 +171,6 @@ class RiskInfoEventTrigger(nn.Module):
         dec_col = decisions.unsqueeze(-1) if decisions.dim() == 1 else decisions
         log_probs = (dist.log_prob(dec_col) * cooldown_ready).squeeze(-1)
         entropy = (dist.entropy() * cooldown_ready).squeeze(-1)
+        if return_probs:
+            return log_probs, entropy, probs.squeeze(-1)
         return log_probs, entropy

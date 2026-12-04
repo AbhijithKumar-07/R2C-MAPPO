@@ -61,8 +61,13 @@ All `7` baselines (`runs_500k/`) plus `E10f` (`v3.1`, `th=0.65`) and `E10g` (`v3
 - **12-Scenario Overall Mean (`comparisons_500k_final.csv`):** **`R2C-MAPPO v3.1` ranked #1** (`53.51` return, `6.37` orders, `54.7` collisions, **`10.7` msgs/ep**, `82.8 ms` AoI, **`0.932` PDR**), ahead of `IPPO` (`52.53`, `0` msgs), `R2C-MAPPO v3.2 Sparse` (`51.97`, **`6.41`** ord, `44.0` msgs), `TarMAC` (`49.10`, `478.7` msgs), `MAPPO` (`48.92`), `Dense` (`44.49`, `1440.0` msgs), `Heuristic-A*` (`43.68`), `IC3Net` (`39.46`), `MA-DyRoLT` (`37.40`), and `TGN-APC` (`26.54`).
 - **16-Cell Generalization (`generalization_500k_final.csv`):** **`R2C-MAPPO v3.1` ranked #1** (`48.50` return, `7.03` orders, `99.8` collisions, **`9.0` msgs/ep**), dominating `bottleneck_N8` (`40.05` ret, `10.50` orders, `222.6` collisions, `25.6` msgs/ep vs. `IPPO` `34.27` / `257.8`, `MAPPO` `29.81` / `357.6`, `TarMAC` `29.42` / `316.7`).
 
+## 1E. Bottleneck `N=6` `500K` Diagnostic & Experimental `R2C-MAPPO v4` (`50K` `E11a–E11f`)
+
+- **Bottleneck `N=6` Stress Proof (`evaluation_500k_bottleneck/bottleneck_stress_final.csv`):** `R2C-MAPPO v3.1 (th=0.65)` ranked **#1 across all `7` `bottleneck N=6` regimes** (`42.58–49.89` ret, `5.0–15.1` msgs/ep), beating `IPPO` (`+4.17` on `ideal`, `-21.6` coll; `+4.08` on `bw_256B` at `1.000` PDR) and `Dense` (`+24.51`, `p=0.0077`, `holm=0.0463`, `d=6.54`).
+- **Experimental `v4` (`E11a–E11f`, `50K` 3-seed):** Enabled `use_e2e_raw_comm_grad`, `use_intent_kinematics`, `use_sender_need_trigger`, and hinged `use_lagrangian_rate_constraint` (`schema_version=r2c_mappo_v4`). Confirmed `-28.8%` to `-39.1%` collision reductions from `3.9–89.2` `STO` msgs vs `0`-msg `DET` runs, and `E11e` (`+E2E intent`) over `E11d` (`+3.29 DET` / `+3.13 STO`), while showing `E10f (v3.1)` remains superior at `50K` (`19.50 DET`, `20.55 STO`). See [r2c_mappo_v4_design_and_ablation.md](../reports/r2c_mappo_v4_design_and_ablation.md).
+
 ## 2. Final Verification Completed
-- Registered `"r2c_mappo_v3"`, `"r2c_mappo_v3_1"` (`trigger_eval_threshold=0.65`), and `"r2c_mappo_v3_2"` (`smooth_urgency=True`, `risk_prior=(2.2, 0.55)`, `comm_entropy_coef=0.002`, `trigger_eval_threshold=0.60`) in `backend/app/rl/r2c/r2c_mappo.py`, preserving `"r2c_mappo"` (`v2`) untouched.
-- Full backend test suite: `.\.venv\Scripts\python.exe -m pytest -q` -> **`79 passed, 1 warning`** (after final preset/test updates).
+- Registered `"r2c_mappo_v3"`, `"r2c_mappo_v3_1"` (`trigger_eval_threshold=0.65`), `"r2c_mappo_v3_2"`, and experimental `"r2c_mappo_v4"` in `backend/app/rl/r2c/r2c_mappo.py`, preserving `"r2c_mappo"` (`v2`) untouched.
+- Full backend test suite: `.\.venv\Scripts\python.exe -m pytest -q` -> **`80 passed, 1 warning`** (after final `v4` & `SimulationManager` parity tests).
 - Live Digital Twin (`SimulationManager`) verified loading `v2`, `E7b v3`, `500K E10f v3.1`, and `500K E10g v3.2` with `checkpoint_status="loaded"`, `action_source="neural_actor"`, and `fallback_active=False`.
 - Consolidated into single branch `main` (fast-forward merge of `feat/r2c-v3-ablation-improvements`, local & remote feature branch removed per user approval).

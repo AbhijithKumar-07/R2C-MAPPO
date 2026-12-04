@@ -32,6 +32,8 @@ class MaskedMultiAgentRolloutBuffer:
         hidden_dim: int = 64,
         comm_context_dim: int = 12,
         max_recipients: int = 3,
+        max_cached_peers: int = 3,
+        raw_msg_dim: int = 12,
         device: torch.device = torch.device("cpu"),
         gamma: float = 0.99,
         gae_lambda: float = 0.95,
@@ -45,6 +47,8 @@ class MaskedMultiAgentRolloutBuffer:
         self.hidden_dim = hidden_dim
         self.comm_context_dim = comm_context_dim
         self.max_recipients = max_recipients
+        self.max_cached_peers = max(int(max_cached_peers), 1)
+        self.raw_msg_dim = max(int(raw_msg_dim), 1)
         self.device = device
         self.gamma = gamma
         self.gae_lambda = gae_lambda
@@ -73,6 +77,9 @@ class MaskedMultiAgentRolloutBuffer:
         self.candidate_masks = np.zeros((T, E, N, N), dtype=np.float32)
 
         self.comm_contexts = np.zeros((T, E, N, self.comm_context_dim), dtype=np.float32)
+        self.cached_raw_slots = np.zeros((T, E, N, self.max_cached_peers, self.raw_msg_dim), dtype=np.float32)
+        self.cached_raw_weights = np.zeros((T, E, N, self.max_cached_peers), dtype=np.float32)
+        self.tx_staleness = np.ones((T, E, N, 1), dtype=np.float32)
         self.delta_obs = np.zeros((T, E, N, 1), dtype=np.float32)
         self.hidden_states = np.zeros((T, E, N, self.hidden_dim), dtype=np.float32)
         self.risk_targets = np.zeros((T, E, N, 1), dtype=np.float32)
@@ -103,6 +110,9 @@ class MaskedMultiAgentRolloutBuffer:
         candidate_feats: Optional[np.ndarray] = None,
         candidate_masks: Optional[np.ndarray] = None,
         comm_contexts: Optional[np.ndarray] = None,
+        cached_raw_slots: Optional[np.ndarray] = None,
+        cached_raw_weights: Optional[np.ndarray] = None,
+        tx_staleness: Optional[np.ndarray] = None,
         delta_obs: Optional[np.ndarray] = None,
         hidden_states: Optional[np.ndarray] = None,
         risk_targets: Optional[np.ndarray] = None,
@@ -138,6 +148,12 @@ class MaskedMultiAgentRolloutBuffer:
             self.candidate_masks[t] = candidate_masks
         if comm_contexts is not None:
             self.comm_contexts[t] = comm_contexts
+        if cached_raw_slots is not None:
+            self.cached_raw_slots[t] = cached_raw_slots
+        if cached_raw_weights is not None:
+            self.cached_raw_weights[t] = cached_raw_weights
+        if tx_staleness is not None:
+            self.tx_staleness[t] = tx_staleness
         if delta_obs is not None:
             self.delta_obs[t] = delta_obs
         if hidden_states is not None:
@@ -192,6 +208,9 @@ class MaskedMultiAgentRolloutBuffer:
         flat_cand_masks = self.candidate_masks[:T].reshape(-1, N)[active_idx]
 
         flat_comm_ctx = self.comm_contexts[:T].reshape(-1, self.comm_context_dim)[active_idx]
+        flat_cached_raw = self.cached_raw_slots[:T].reshape(-1, self.max_cached_peers, self.raw_msg_dim)[active_idx]
+        flat_cached_w = self.cached_raw_weights[:T].reshape(-1, self.max_cached_peers)[active_idx]
+        flat_tx_stale = self.tx_staleness[:T].reshape(-1, 1)[active_idx]
         flat_delta_obs = self.delta_obs[:T].reshape(-1, 1)[active_idx]
         flat_hidden = self.hidden_states[:T].reshape(-1, self.hidden_dim)[active_idx]
         flat_risk_targets = self.risk_targets[:T].reshape(-1, 1)[active_idx]
@@ -221,6 +240,9 @@ class MaskedMultiAgentRolloutBuffer:
                 "candidate_feats": torch.as_tensor(flat_cand_feats[sl], dtype=torch.float32, device=self.device),
                 "candidate_masks": torch.as_tensor(flat_cand_masks[sl], dtype=torch.float32, device=self.device),
                 "comm_contexts": torch.as_tensor(flat_comm_ctx[sl], dtype=torch.float32, device=self.device),
+                "cached_raw_slots": torch.as_tensor(flat_cached_raw[sl], dtype=torch.float32, device=self.device),
+                "cached_raw_weights": torch.as_tensor(flat_cached_w[sl], dtype=torch.float32, device=self.device),
+                "tx_staleness": torch.as_tensor(flat_tx_stale[sl], dtype=torch.float32, device=self.device),
                 "delta_obs": torch.as_tensor(flat_delta_obs[sl], dtype=torch.float32, device=self.device),
                 "hidden_states": torch.as_tensor(flat_hidden[sl], dtype=torch.float32, device=self.device),
                 "risk_targets": torch.as_tensor(flat_risk_targets[sl], dtype=torch.float32, device=self.device),

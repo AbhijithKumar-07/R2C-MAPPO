@@ -52,16 +52,18 @@ Training and evaluation execute headlessly in Python without FastAPI, WebSockets
 
 ---
 
-## 2. Architecture Enhancements (`v2 -> v3 -> v3.1 -> v3.2`)
+## 2. Architecture Enhancements (`v2 -> v3 -> v3.1 -> v3.2 -> Experimental v4`)
 
-| Module | `v2` (`r2c_mappo`) | `v3` (`r2c_mappo_v3`) | `v3.1` (`r2c_mappo_v3_1`) | `v3.2` (`r2c_mappo_v3_2`) |
-|---|---|---|---|---|
-| `AoIMessageCache` | Normalized `w_norm`, `alpha=0.25`, `max_age=10` | `unnorm_freshness_gate=True`, `alpha=0.35`, `max_age=5` | `unnorm_freshness_gate=True`, `alpha=0.35`, `max_age=5` | `unnorm_freshness_gate=True`, `alpha=0.35`, `max_age=5` |
-| `R2CMessageEncoder` & `StaleStateContextProjector` | `cache_mode="latent"`, `kinematic_dim=0` | `cache_mode="raw_reencode"` (`12D`), `kinematic_dim=8` | `cache_mode="raw_reencode"` (`12D`), `kinematic_dim=8` | `cache_mode="raw_reencode"` (`12D`), `kinematic_dim=8` |
-| `ReliabilityAwareAdaptiveRouter` | Python row `.tolist()` loop | Vectorized out-of-place `scatter_` | Vectorized out-of-place `scatter_` | Vectorized out-of-place `scatter_` |
-| `InteractionRiskEstimator` | Clamped `urgency` | Clamped `urgency` | Clamped `urgency` | `smooth_urgency=True` (`sigmoid(-min_clear)`) |
-| `RiskInfoEventTrigger` | `prior_coef=0.0`, `eval_threshold=0.50` | `prior_coef=0.0`, `eval_threshold=0.24` | `prior_coef=0.0`, `eval_threshold=0.65` | `prior_coef=2.2`, `ref=0.55`, `comm_ent=0.002`, `eval_threshold=0.60` |
-| Critic Value Clip & LR | `use_value_clip=False`, `constant` LR | `fixed ±0.2` vclip, `cosine` LR | `std_scaled` vclip, `cosine` LR | `std_scaled` vclip, `cosine` LR |
+| Module | `v2` (`r2c_mappo`) | `v3` (`r2c_mappo_v3`) | `v3.1` (`r2c_mappo_v3_1`, Champion) | `v3.2` (`r2c_mappo_v3_2`) | `v4` (`r2c_mappo_v4`, Experimental) |
+|---|---|---|---|---|---|
+| `AoIMessageCache` | Normalized `w_norm`, `alpha=0.25`, `max_age=10` | `unnorm_freshness_gate=True`, `alpha=0.35`, `max_age=5` | `unnorm_freshness_gate=True`, `alpha=0.35`, `max_age=5` | `unnorm_freshness_gate=True`, `alpha=0.35`, `max_age=5` | Same (`raw_reencode`, `alpha=0.35`, `max_age=5`) |
+| `R2CMessageEncoder` & `StaleStateContextProjector` | `cache_mode="latent"`, `kinematic_dim=0` | `cache_mode="raw_reencode"` (`12D`), `kinematic_dim=8` | `cache_mode="raw_reencode"` (`12D`), `kinematic_dim=8` | `cache_mode="raw_reencode"` (`12D`), `kinematic_dim=8` | `use_e2e_raw_comm_grad=True`, `kinematic_dim=12` (`+4D` zero-byte peer intent) |
+| `ReliabilityAwareAdaptiveRouter` | Python row `.tolist()` loop | Vectorized out-of-place `scatter_` | Vectorized out-of-place `scatter_` | Vectorized out-of-place `scatter_` | Vectorized out-of-place `scatter_` |
+| `InteractionRiskEstimator` | Clamped `urgency` | Clamped `urgency` | Clamped `urgency` | `smooth_urgency=True` (`sigmoid(-min_clear)`) | `smooth_urgency=True` |
+| `RiskInfoEventTrigger` | `prior_coef=0.0`, `eval_threshold=0.50` | `prior_coef=0.0`, `eval_threshold=0.24` | `prior_coef=0.0`, `eval_threshold=0.65` | `prior_coef=2.2`, `ref=0.55`, `comm_ent=0.002`, `eval_threshold=0.60` | `use_sender_need=True` (`+3D`: `max_pair_risk`, `tx_staleness`, `in_range_frac`), hinged Lagrangian dual |
+| Critic Value Clip & LR | `use_value_clip=False`, `constant` LR | `fixed ±0.2` vclip, `cosine` LR | `std_scaled` vclip, `cosine` LR | `std_scaled` vclip, `cosine` LR | `std_scaled` vclip, `cosine` LR |
+
+*(Note: `50K` ablations `E11a–E11f` in [r2c_mappo_v4_design_and_ablation.md](../artifacts/research_suite/reports/r2c_mappo_v4_design_and_ablation.md) confirmed `E11e` improves over `E11d` via E2E intent, while **`r2c_mappo_v3_1` (`E10f`, `th=0.65`)** remains the primary recommended preset based on complete `500K` evaluations.)*
 
 ---
 
