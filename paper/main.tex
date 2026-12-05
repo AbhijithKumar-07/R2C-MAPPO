@@ -1,0 +1,569 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\title{R2C-MAPPO: Reliability- and Risk-Aware Communication-Efficient Multi-Agent Reinforcement Learning for Cooperative Decision-Making in Dynamic Environments}
+
+\author{
+\IEEEauthorblockN{Yandrapu Abhijith Kumar}
+\IEEEauthorblockA{\textit{Computer Science and Engineering}\\
+\textit{IIIT Ranchi}\\
+Ranchi, India\\
+yandrapu.2023ug1073@iiitranchi.ac.in}
+\and
+\IEEEauthorblockN{Korra Ramunaidu}
+\IEEEauthorblockA{\textit{Computer Science and Engineering}\\
+\textit{IIIT Ranchi}\\
+Ranchi, India\\
+korra.2023ug1082@iiitranchi.ac.in}
+}
+
+\maketitle
+
+\begin{abstract}
+Cooperative Multi-Agent Reinforcement Learning (MARL) offers decentralized execution for Autonomous Mobile Robot (AMR) fleets in dynamic environments, yet existing communication protocols degrade sharply under realistic wireless network impairments. Conventional dense broadcast schemes exhaust narrow per-step bandwidth budgets, while naive event-triggered or fixed top-$k$ gating collapses when packet losses, stochastic delays, rack line-of-sight (LoS) occlusions, and bursty Gilbert--Elliott fading corrupt inter-robot state sharing. We propose \textbf{R2C-MAPPO} (Reliability- and Risk-Aware Communication-Efficient Multi-Agent Proximal Policy Optimization), a six-stage Centralized Training with Decentralized Execution (CTDE) architecture tailored to continuous kinematic control over lossy directed channels. R2C-MAPPO unifies four interlocking mechanisms: (C1) a recurrent temporal encoder and Time-to-Collision (TTC) risk estimator driving a Bernoulli event trigger; (C2) a decentralized adaptive top-$K$ peer router conditioned on pairwise collision risk, Age of Information (AoI), and causal ACK link reliability; (C3) drift-free $80$-byte raw-state packet transmission paired with receiver-side re-encoding and $+8\mathrm{D}$ kinematic urgency fusion; and (C4) an unnormalized AoI freshness gate coupled with standard-deviation-scaled critic value clipping and cosine learning-rate decay. Across $12$ stochastic RF channel regimes at $500\text{K}$ environment steps ($3$ seeds), R2C-MAPPO v3.1 ranks first overall ($53.51$ mean return, $53.94 \pm 0.60$ on default Gilbert--Elliott burst channels) while emitting only $10.7$ messages per episode---a $99.3\%$ reduction relative to Dense MAPPO ($1440.0$ msgs/ep) and $97.8\%$ reduction relative to TarMAC ($478.7$ msgs/ep). Under extreme $256\text{ B/step}$ bandwidth caps in unseen $N=6$ tight bottleneck corridors, R2C-MAPPO maintains $100\%$ packet delivery ratio and outperforms Dense MAPPO by $+126.7\%$ ($p_{\text{Holm}}=0.0463$, Cohen's $d=6.54$). We further benchmark R2C-MAPPO against five classical machine learning regressors, four supervised deep learning behavioral-cloning architectures, discrete IDQN/QMIX value-based agents, and systematic ablation configurations.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Multi-Agent Reinforcement Learning, Cooperative Decision-Making, Event-Triggered Communication, Age of Information, Centralized Training Decentralized Execution, Unreliable Wireless Channels
+\end{IEEEkeywords}
+
+% =========================================================================
+% SECTION I: INTRODUCTION
+% =========================================================================
+\section{Introduction}
+Autonomous Mobile Robot (AMR) fleets performing cooperative decision-making in dynamic environments such as modern fulfillment warehouses operate under continuous partial observability, tight aisle bottlenecks, dynamically arriving pick-and-delivery tasks, and stringent inter-robot safety constraints \cite{papoudakis2021benchmarking,sartoretti2019primal}. Although Centralized Training with Decentralized Execution (CTDE) actor-critic frameworks such as MAPPO \cite{yu2022mappo} and value-factorization methods such as QMIX \cite{rashid2018qmix} enable coordinated team behaviors without global state access during inference, real-world wireless links introduce severe physical constraints rarely captured in idealized MARL testbeds. Specifically, industrial Wi-Fi and ultra-wideband channels exhibit spatially varying line-of-sight (LoS) attenuation across storage racks, finite transmission bandwidth caps, stochastic propagation delays, and temporally correlated burst packet drops well modeled by two-state Gilbert--Elliott processes \cite{gilbert1960capacity,elliott1963estimates}.
+
+Under such non-ideal network conditions, existing communication-enabled MARL protocols fail through two opposite pathologies. All-to-all broadcast protocols (e.g., CommNet \cite{sukhbaatar2016commnet}, Dense MAPPO) and unthrottled temporal graph broadcasters transmit redundant telemetry on every control step, overwhelming shared channel queues ($1440$ to $3600$ messages per episode) and driving Packet Delivery Ratio (PDR) below $0.40$---and as low as $0.10$ under $256\text{ B/step}$ congestion caps. Conversely, naive sparse gating mechanisms (e.g., IC3Net \cite{singh2019ic3net}, uncalibrated event triggers) either mute communication prematurely or cache hidden neural embeddings whose semantics drift across ongoing gradient updates, corrupting downstream actor conditioning when delayed packets become stale over multi-step Age of Information (AoI) horizons.
+
+To overcome these limitations, we propose \textbf{R2C-MAPPO}, an end-to-end CTDE framework that co-designs communication sparsity, link-reliability awareness, AoI state extrapolation, and optimization stability. Rather than deciding communication purely via scalar gate heuristics or broadcasting dense latent states, R2C-MAPPO learns \emph{when} interaction risk warrants signaling, \emph{whom} to notify based on decentralized pairwise risk and causal ACK histories, \emph{what} compact drift-free kinematic summary fits an $80$-byte datagram, and \emph{how} receivers safely fuse stale observations without normalizing away silence. Fig.~\ref{fig:overview} summarizes the four diagnosed MARL channel bottlenecks alongside the corresponding R2C-MAPPO architectural mechanisms and their verified empirical gains.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_arch_overview.pdf}
+\caption{Overview of the four communication and optimization bottlenecks diagnosed in baseline MARL under Gilbert--Elliott burst drops and $256\text{ B/step}$ bandwidth caps, mapped to R2C-MAPPO's four architectural mechanisms (\textbf{C1}--\textbf{C4}) and verified empirical gains.}
+\label{fig:overview}
+\end{figure*}
+
+\subsection{Main Contributions}
+The primary contributions of this work are summarized as follows:
+\begin{itemize}
+    \item \textbf{Risk- and Information-Aware Sparse Triggering (C1):} We combine a Gated Recurrent Unit (GRU) local observation encoder with a lightweight Time-to-Collision (TTC) risk estimator trained via auxiliary safety targets to govern a Bernoulli transmission gate, compressing channel traffic by $99.3\%$ relative to dense broadcast ($10.7$ vs.\ $1440.0$ msgs/ep).
+    \item \textbf{Causal ACK Reliability-Aware Adaptive Top-$K$ Routing (C2):} We formulate decentralized recipient cardinality ($K_i^t \in \{0,\dots,K_{\max}\}$) and sequential without-replacement peer selection conditioned on pairwise risk, neighbor AoI uncertainty, and causal ACK link reliability estimators, sustaining $100\%$ PDR under $256\text{ B/step}$ caps even with $N=6$ congested AMRs.
+    \item \textbf{Drift-Free Raw-State Packet Re-Encoding and Stale Extrapolation (C3):} We eliminate multi-step latent embedding drift across asynchronous caches by transmitting compact $80$-byte physical/task raw payloads re-encoded on the receiver side, coupled with constant-velocity position extrapolation, linear uncertainty propagation, and $+8\mathrm{D}$ urgent relative kinematic fusion.
+    \item \textbf{Unnormalized Freshness Gating and Std-Scaled CTDE Optimization (C4):} We resolve normalization leakage during sparse cache silence via an unnormalized freshness gate and address return-scale critic stagnation via standard-deviation-scaled PPO value clipping paired with cosine learning-rate scheduling, lifting $50\text{K}$ return from $2.47$ (v2) to $20.33$ (v3.1) and $500\text{K}$ performance to $53.51$.
+    \item \textbf{Comprehensive Cross-Paradigm Benchmarking:} Beyond $500\text{K}$ MARL evaluations across $12$ RF regimes, $16$ unseen layout$\times$fleet combinations ($N \in \{2,4,6,8\}$), and $7$ congested bottleneck stress cases, we systematically evaluate $5$ classical ML regressors, $4$ supervised deep learning behavioral-cloning models, discrete IDQN/QMIX value-based agents, and systematic ablation configurations with Holm--Bonferroni significance tests.
+\end{itemize}
+
+% =========================================================================
+% SECTION II: LITERATURE SURVEY
+% =========================================================================
+\section{Literature Survey}
+
+Research in cooperative multi-agent coordination spans value-factorized CTDE, independent and centralized actor-critic methods, learned neural communication protocols, event-triggered bandwidth control, and Age-of-Information-aware robotics \cite{wittner2026survey}. Early centralized critic and value-factorization frameworks established strong baselines in partial-observability domains: VDN \cite{sunehag2018vdn} and QMIX \cite{rashid2018qmix} decompose joint team action-values via additive and monotonic hypernetworks, while MADDPG \cite{lowe2017maddpg} and COMA \cite{foerster2018coma} leverage global states exclusively in centralized critics. Subsequent empirical studies demonstrated that Independent PPO (IPPO) \cite{dewitt2020ippo} and Multi-Agent PPO (MAPPO) \cite{yu2022mappo} achieve strong stability without discrete monotonicity constraints, though neither addresses physical wireless impairments when inter-agent messaging is required.
+
+To share intentions under partial observability, early differentiable communication methods such as RIAL/DIAL \cite{foerster2016learning} and CommNet \cite{sukhbaatar2016commnet} averaged continuous hidden vectors across all peers at every step, scaling poorly under bandwidth constraints. Attentional and gated extensions mitigated indiscriminate broadcasting: ATOC \cite{jiang2018atoc} formed dynamic local attention groups, IC3Net \cite{singh2019ic3net} introduced per-agent binary communication gates, and TarMAC \cite{das2019tarmac} employed signature-query soft attention for targeted routing. While improving selectivity, these models typically assume lossless, zero-delay channels and omit explicit receiver-side staleness modeling.
+
+Explicit bandwidth scheduling and event-triggered compression have gained substantial attention in recent wireless MARL literature. SchedNet \cite{kim2019schednet} learns agent importance weights for medium-access scheduling under hard sender limits. VBC \cite{zhang2019vbc} and TMC \cite{zhang2020tmc} curb redundant traffic by suppressing low-variance or temporally predictable delta messages, whereas NDQ \cite{wang2020ndq} applies variational information bottlenecks to learn nearly decomposable message encodings. More recently, ETCNet \cite{zhao2023etcnet} formulated event-triggered MARL within constrained MDPs to respect fixed bandwidth limits, Zhang et al.\ \cite{zhang2025efficient} introduced communication efficiency entropy and topology indices for multi-round MARL protocols, and MA-DyRoLT \cite{liang2026madyrolt} combined dynamic waypoint generation with learned sparse communication topologies for multi-agent path finding.
+
+Concurrently, cyber-physical robotics and vehicular networking studies have highlighted \textbf{Age of Information (AoI)} as a first-class coordination state rather than a post-hoc telemetry metric. Wu et al.\ \cite{wu2024goal} coupled AoI and Value of Information (VoI) for goal-oriented semantic waypoint transmission in robotic teams; Azizi et al.\ \cite{azizi2024aoi}, Emami et al.\ \cite{emami2024aoi}, and Sun et al.\ \cite{sun2025laser} optimized AoI jointly with energy and trajectory allocation in V2X and multi-UAV swarms; and Rizvi and Boyle \cite{rizvi2024marl} incorporated action masking into MARL trajectory-communication co-design. In automated warehouse environments such as RWARE \cite{papoudakis2021benchmarking} and PRIMAL \cite{sartoretti2019primal}, behavioral cloning and hybrid imitation-RL accelerators face severe covariate shift \cite{ross2011dagger} or topological deadlock when deployed in continuous unseen corridors. Table~\ref{tab:literature} contrasts representative prior methods across coordination paradigm, core strengths, and unresolved channel/scalability gaps addressed by R2C-MAPPO.
+
+\begin{table*}[t]
+\centering
+\caption{Literature Survey: Research Gaps and Methodological Comparison of Prior Work in Cooperative MARL}
+\label{tab:literature}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.18}
+\begin{tabular}{|p{1.2cm}|p{2.3cm}|p{2.2cm}|p{4.8cm}|p{5.5cm}|}
+\hline
+\textbf{Ref.} & \textbf{Authors / Framework} & \textbf{Paradigm} & \textbf{Key Contribution / Advantage} & \textbf{Limitation / Gap Addressed by Ours} \\
+\hline
+\cite{sunehag2018vdn,rashid2018qmix} & Sunehag et al.; Rashid et al. (VDN, QMIX) & Discrete Value Decomp. (CTDE) & Additive / monotonic mixing hypernetwork enables decentralized greedy Q-execution. & Restricted to discrete action spaces; lacks explicit inter-agent RF messaging and risk/AoI awareness. \\
+\hline
+\cite{lowe2017maddpg,foerster2018coma} & Lowe et al.; Foerster et al. (MADDPG, COMA) & Continuous / Discrete CTDE & Off-policy centralized Q-critic or counterfactual baseline resolves credit assignment. & Assumes full peer observability in centralized critic without delayed/lossy channel simulation. \\
+\hline
+\cite{dewitt2020ippo,yu2022mappo} & de Witt et al.; Yu et al. (IPPO, MAPPO) & Actor-Critic PPO (CTDE) & On-policy clipped surrogate stability; competitive baseline efficiency in cooperative games. & Fixed critic clipping ($\epsilon{=}0.2$) stagnates under high return variance; no sparse channel handling. \\
+\hline
+\cite{sukhbaatar2016commnet,jiang2018atoc} & Sukhbaatar et al.; Jiang et al. (CommNet, ATOC) & Continuous Neural Comm & End-to-end differentiable broadcast or local attentional pooling over hidden states. & All-to-all / dense overhead ($O(N^2)$ packets) saturates finite bandwidth caps ($256\text{ B/step}$ collapse). \\
+\hline
+\cite{singh2019ic3net,das2019tarmac} & Singh et al.; Das et al. (IC3Net, TarMAC) & Gated / Targeted Comm & Binary gate (IC3Net) or signature-query soft attention (TarMAC) focuses messaging. & Assumes ideal lossless transport; lacks causal ACK link tracking, AoI staleness decay, and extrapolation. \\
+\hline
+\cite{kim2019schednet,zhao2023etcnet} & Kim et al.; Zhao et al. (SchedNet, ETCNet) & Bandwidth-Constrained MARL & Importance-weight scheduling or CMDP event-triggering bounds transmission frequency. & Lacks interaction-risk TTC prioritization and receiver-side stale kinematic prediction during drops. \\
+\hline
+\cite{zhang2019vbc,zhang2020tmc,wang2020ndq} & Zhang et al.; Wang et al. (VBC, TMC, NDQ) & Compressed / Temporal Comm & Variance filtering, temporal smoothing, or variational bottlenecks cut payload entropy. & Caching evolving neural latent states induces encoder drift across multi-step AoI intervals. \\
+\hline
+\cite{wu2024goal,sun2025laser} & Wu et al.; Sun et al. (VoI/AoI, MAPPO-TM) & AoI-Aware Wireless MARL & Integrates AoI/VoI and temporal memory into robotic waypoint and UAV IoT links. & Evaluated primarily on channel/energy metrics rather than continuous collision-avoidance coordination. \\
+\hline
+\cite{zhang2025efficient,wittner2026survey} & Zhang et al.; Wittner (CEMs, Survey 2026) & Protocol Efficiency & Formalizes entropy/topology communication efficiency metrics and system constraints. & Benchmarks largely on standard discrete grids without physical Gilbert--Elliott burst occlusion stress. \\
+\hline
+\cite{sartoretti2019primal,liang2026madyrolt} & Sartoretti et al.; Liang et al. (PRIMAL, MA-DyRoLT) & Warehouse MAPF / Imitation & Combines RL + A* imitation or dynamic waypoints + learned graph topology. & Behavioral cloning suffers covariate shift \cite{ross2011dagger}; fixed top-$k$ graphs fail under burst occlusion. \\
+\hline
+\textbf{Ours} & \textbf{R2C-MAPPO (2026)} & \textbf{Reliability + Risk CTDE} & \textbf{TTC trigger + causal-ACK adaptive top-$K$ + $80\text{ B}$ raw re-encoding + freshness gate.} & \textbf{Unifies $99.3\%$ traffic reduction, $100\%$ $256\text{ B}$ PDR, zero-shot scaling, and rank-\#1 return ($53.51$).} \\
+\hline
+\end{tabular}
+\end{table*}
+
+% =========================================================================
+% SECTION III: PROPOSED METHODOLOGY
+% =========================================================================
+\section{Proposed Methodology}
+
+This section presents the mathematical formulation and end-to-end six-stage architecture of \textbf{R2C-MAPPO}, illustrated in Fig.~\ref{fig:pipeline}. At execution time, every AMR operates strictly from its $47$-dimensional local observation $\mathbf{o}_i^t$, historical temporal state, and arriving/cached channel messages without any access to the global simulator state $\mathbf{s}^t$. Centralized global state access and auxiliary reconstruction losses are confined strictly to the offline PPO optimization phase.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_arch_pipeline.pdf}
+\caption{Complete end-to-end R2C-MAPPO six-stage CTDE architecture. Solid components execute locally on each robot $i \in \{1,\dots,N\}$ over the stochastic channel $\mathcal{C}$; the dashed purple Stage~6 block (centralized critic $V_\phi$, joint clipped surrogate optimization, and auxiliary risk/message decoders) runs strictly during training.}
+\label{fig:pipeline}
+\end{figure*}
+
+\subsection{Dec-POMDP Formulation and Continuous Control Space}
+We model cooperative multi-robot decision-making under unreliable communication as an augmented Decentralized Partially Observable Markov Decision Process (Dec-POMDP):
+\begin{equation}
+\mathcal{M} = \langle \mathcal{N}, \mathcal{S}, \{\mathcal{O}_i\}, \{\mathcal{A}_i\}, \mathcal{C}, \mathcal{P}, \mathcal{R}, \gamma \rangle,
+\end{equation}
+where $\mathcal{N} = \{1,\dots,N\}$ indexes the active fleet (supporting variable $N \le N_{\max}=8$ via candidate masks), $\mathcal{S} \subseteq \mathbb{R}^{90}$ denotes the global warehouse state comprising full fleet kinematics, rack geometry, hazard zones, and active order queues, $\mathcal{O}_i \subseteq \mathbb{R}^{47}$ represents robot $i$'s local observation vector (ego velocity $\mathbf{v}_i^t$, heading/cargo flags, relative waypoint/goal displacement, multi-ray LiDAR distances, nearest neighbor kinematic summaries, and four trailing local risk scalars: minimum mate distance, minimum TTC, minimum LiDAR clearance, and closure proximity), and $\mathcal{A}_i = \{\mathbf{a}_i \in \mathbb{R}^2 : \|\mathbf{a}_i\|_2 \le 1\}$ denotes normalized continuous 2D velocity commands.
+
+At each discrete control interval $\Delta t_{\text{step}} = 50\text{ ms}$, the per-robot shaped reward combines progress, milestone task rewards, collision safety penalties, and explicit channel metering:
+\begin{equation}
+\begin{aligned}
+r_i^t &= w_p \Delta d_{\text{goal}} + r_{\text{pick}} \mathbb{I}_{\text{pick}} + r_{\text{deliv}} \mathbb{I}_{\text{deliv}} + r_{\text{on}} \mathbb{I}_{\text{on-time}} \\
+&\quad - c_{\text{coll}} \mathbb{I}_{\text{coll}} - c_{\text{nm}} \mathbb{I}_{\text{nm}} - c_{\text{step}} - \lambda_{\text{msg}} K_i^{\text{tx},t} - \lambda_{\text{byte}} B_i^{\text{tx},t},
+\end{aligned}
+\end{equation}
+with $\gamma=0.99$, where $K_i^{\text{tx},t}$ and $B_i^{\text{tx},t}$ count attempted packets and wire bytes emitted by robot $i$.
+
+\subsection{Stochastic Directed RF Channel $\mathcal{C}$ and Causal ACK Feedback}
+Every transmission from sender $i$ to receiver $j$ traverses an explicit physical-layer channel simulator $\mathcal{C}$ enforcing strict causality (policies never observe future noise draws):
+\begin{enumerate}
+    \item \textbf{Gilbert--Elliott Burst Fading:} Each directed link $(i,j)$ evolves an independent two-state Markov chain $L_{ij}^t \in \{\text{Good}, \text{Bad}\}$ with transition probabilities $(p_{GB}, p_{BG})$ and state drop rates $(d_G, d_B)$ ($0.05, 0.30, 0.02, 0.60$ in the nominal default regime).
+    \item \textbf{Spatial Range and Rack LoS Occlusion:} Links exceeding $r_{\text{comm}}$ are dropped outright; when rack LoS occlusion is enabled, ray-AABB intersection against static warehouse rack blocks either drops or attenuates obstructed peer links.
+    \item \textbf{Bandwidth Admission and Delay Queue:} Accepted packets of size $B_{\text{pkt}}$ bytes enter a finite-capacity delay FIFO queue subject to per-step shared bandwidth limit $B_{\max}$ (e.g., $256\text{ B/step}$) and Time-To-Live $\text{TTL}$ expiration, receiving random propagation delay $\tau_{ij}^t \sim \mathcal{U}(\tau_{\min}, \tau_{\max})$.
+    \item \textbf{Causal ACK Link Reliability:} Senders update an exponentially smoothed empirical delivery estimate solely from past realized delivery acknowledgments (with decay over silence):
+    \begin{equation}
+    \hat{\rho}_{ij}^{t+1} = (1 - \beta_{\text{ack}})\hat{\rho}_{ij}^{t} + \beta_{\text{ack}} \cdot \mathbb{I}\!\left[\text{ACK}_{ij}^{t}\right], \quad \hat{\rho}_{ij}^0 = 0.85.
+    \end{equation}
+\end{enumerate}
+
+\subsection{Stage 1: Temporal Encoding and Interaction Risk Estimation}
+Because individual LiDAR and neighbor measurements do not expose multi-step motion trends under occlusion, \texttt{TemporalContextEncoder} embeds $\mathbf{o}_i^t \in \mathbb{R}^{47}$ through a LayerNorm--Tanh linear projection followed by a $64\mathrm{D}$ recurrent $\text{GRUCell}$:
+\begin{equation}
+\mathbf{e}_i^t = \tanh\big(\mathrm{LN}(W_o \mathbf{o}_i^t + \mathbf{b}_o)\big), \quad \mathbf{z}_i^t = \mathrm{GRU}(\mathbf{e}_i^t, \mathbf{z}_i^{t-1}) \in \mathbb{R}^{64}.
+\end{equation}
+Concurrently, \texttt{InteractionRiskEstimator} extracts deterministic $6\mathrm{D}$ safety indicators $\mathbf{f}_{\text{risk},i}^t = [\mathbf{o}_{i,-4:}^t,\ \|\mathbf{v}_i^t\|_2,\ u_{\text{clear},i}^t]$, where smooth clearance urgency $u_{\text{clear}} = \sigma(-\min(d_{\text{mate}}, d_{\text{lidar}}))$ prevents hard clamping on z-scored observations (or $1 - \mathrm{clip}(\min(\cdot),0,1)$ in v3.1), and predicts interaction risk $R_i^t \in (0,1)$ and epistemic uncertainty $\sigma_i^t \in (0,1)$:
+\begin{equation}
+[R_i^t, \sigma_i^t]^\top = \sigma\Big(W_r \tanh\big(\mathrm{LN}(W_{rz}[\mathbf{z}_i^t \parallel \mathbf{f}_{\text{risk},i}^t])\big)\Big).
+\end{equation}
+Pairwise decentralized risk $R_{ij}^t$ between robot $i$ and candidate peer $j$ is computed from locally sensed or cached kinematics $(\hat{\mathbf{p}}_j^t, \hat{\mathbf{v}}_j^t)$ via analytical Time-to-Collision ($\text{TTC}_{ij}$) over relative displacement $\Delta \mathbf{p}_{ij}$ and closing velocity $\Delta \mathbf{v}_{ij}$.
+
+\subsection{Stage 2: Sparse Event Trigger and Adaptive Top-$K$ Router}
+Instead of fixed broadcast schedules, \texttt{RiskInfoEventTrigger} evaluates a Bernoulli transmission policy conditioned on the temporal latent $\mathbf{z}_i^t$, predicted risk $(R_i^t, \sigma_i^t)$, normalized observation novelty $\tilde{\Delta}_i^o = \mathrm{clip}(\|\mathbf{o}_i^t - \mathbf{o}_i^{t-1}\|_2, 0, 5)/5$, receiver-side mean neighbor AoI $\bar{\Delta}_i^t$, mean cache uncertainty $\bar{\Sigma}_i^t$, mean causal reliability $\bar{\rho}_i^t$, and cooldown readiness indicator $c_i^{\text{cd}}$:
+\begin{equation}
+\mathbf{h}_{\text{trig},i}^t = [\mathbf{z}_i^t \parallel R_i^t, \sigma_i^t, \tilde{\Delta}_i^o, \bar{\Delta}_i^t, \bar{\Sigma}_i^t, \bar{\rho}_i^t, c_i^{\text{cd}}] \in \mathbb{R}^{71}.
+\end{equation}
+The trigger probability $p_{g,i}^t = \mathrm{clip}(\sigma(f_{\text{trig}}(\mathbf{h}_{\text{trig},i}^t) + \beta_r (R_i^t - R_{\text{ref}})), 10^{-4}, 1{-}10^{-4})$ samples $g_i^t \sim \mathrm{Bernoulli}(p_{g,i}^t)$ during exploration and thresholds $g_i^t = \mathbb{I}[p_{g,i}^t \ge \tau_{\text{eval}}]$ at deterministic evaluation ($\tau_{\text{eval}}=0.65$ in v3.1, $\tau_{\text{eval}}=0.60$ in v3.2 Sparse).
+
+Whenever $g_i^t = 1$, \texttt{ReliabilityAwareAdaptiveRouter} executes a two-stage hierarchical decision over the valid peer mask $\mathbf{m}_{\text{cand},i}^t \in \{0,1\}^{N_{\max}}$:
+\begin{enumerate}
+    \item \textbf{Adaptive Recipient Cardinality $K_i^t$:} Conditioned on $[\mathbf{z}_i^t \parallel \max_j R_{ij}, \bar{\rho}_i, \bar{\Sigma}_i, \bar{\Delta}_i] \in \mathbb{R}^{68}$, masked logits over $\{0,\dots,K_{\max}\}$ (zeroing counts exceeding available peers) parameterize a Categorical distribution $K_i^t \sim \mathrm{Cat}(\boldsymbol{\pi}_K)$.
+    \item \textbf{Sequential Without-Replacement Peer Selection:} Each eligible neighbor $j$ forms a $6\mathrm{D}$ decentralized pairwise vector $\mathbf{e}_{ij}^t = [R_{ij}^t,\ d_{ij}^{\text{norm}},\ \Delta_{ij}^{\text{norm}},\ \Sigma_{ij}^t,\ \hat{\rho}_{ij}^t,\ \text{recency}_{ij}^t]$, scored via $s_{ij}^t = f_{\text{pair}}([\mathbf{z}_i^t \parallel \mathbf{e}_{ij}^t])$. Over $m = 1,\dots,K_i^t$ sequential draws, already selected peers are masked to $-\infty$ via vectorized scattering so the exact conditional without-replacement log-probability decomposes additively:
+    \begin{equation}
+    \log \pi_{\text{route}}(\mathcal{J}_i^t \mid K_i^t) = \sum_{m=1}^{K_i^t} \log \frac{\exp(s_{i, j_m}^t)}{\sum_{u \in \mathcal{U}_m} \exp(s_{i, u}^t)},
+    \end{equation}
+    enabling unbiased PPO policy gradients over discrete set routing without combinatorial enumeration.
+\end{enumerate}
+
+\subsection{Stages 3--4: Drift-Free Raw Re-Encoding and AoI Stale-State Fusion}
+A central discovery in our engineering audit (Section~\ref{sec:ablation}) is that caching evolving hidden encoder latents causes severe feature staleness because policy-gradient weight updates continuously shift the latent basis relative to cached packets aged $\Delta_{ij}$ steps. R2C-MAPPO resolves this via \emph{raw-state wire packets} combined with \emph{receiver-side re-encoding}. Specifically, sender $i$ extracts a compact $12\mathrm{D}$ physical/task summary $\mathbf{m}_i^{\text{raw}} = [\mathbf{v}_i^t, x_i^{\text{norm}}, y_i^{\text{norm}}, \text{cargo}_i, \mathbf{g}_{i}^{\text{rel}}, \mathbf{w}_i^{\text{rel}}, d_{\text{lidar},i}, R_i^t]$ packed alongside kinematic state $[\mathbf{p}_i^t, \mathbf{v}_i^t]$ ($16\text{ B}$) and routing headers ($16\text{ B}$), yielding an exact bounded packet footprint of:
+\begin{equation}
+B_{\text{pkt}} = (12 \times 4) + 16 + 16 = 80\text{ bytes}.
+\end{equation}
+
+At receiver $j$, \texttt{AoIMessageCache} retains the newest valid packet per sender (subject to $\Delta_{ij}^t = t - u_{ij} \le \Delta_{\max} = 5\text{ steps}$) and propagates stale kinematics via constant-velocity dead-reckoning and linear process-noise uncertainty growth:
+\begin{equation}
+\hat{\mathbf{p}}_{ij}^t = \mathbf{p}_i^{u_{ij}} + \mathbf{v}_i^{u_{ij}} \Delta_{ij}^t, \quad \Sigma_{ij}^t = \mathrm{clip}(\sigma_0 + q \Delta_{ij}^t, 0, 1).
+\end{equation}
+Each cached raw payload $\mathbf{m}_i^{\text{raw}}$ is passed through the current receiver-side $\mathrm{ReEnc}(\cdot)$ MLP ($12{\rightarrow}32{\rightarrow}12$) so all active and cached vectors lie strictly in the instantaneous policy manifold. Exponential AoI freshness weights combine with an \textbf{unnormalized freshness gate} $g_{\text{fresh}}$ that prevents completely stale caches from masquerading as unit-weight fresh information:
+\begin{equation}
+w_{ij}^t = \exp(-\alpha \Delta_{ij}^t)\big(1 - 0.5\Sigma_{ij}^t\big), \qquad \tilde{w}_{ij}^t = \frac{w_{ij}^t}{\sum_k w_{kj}^t + \epsilon},
+\end{equation}
+\begin{equation}
+\begin{aligned}
+g_{\text{fresh},j}^t &= \mathrm{clip}\!\left(\sum_{k} w_{kj}^t \tilde{w}_{kj}^t,\ 0,\ 1\right), \\
+\bar{\mathbf{m}}_j^t &= g_{\text{fresh},j}^t \sum_k \tilde{w}_{kj}^t \mathrm{ReEnc}(\mathbf{m}_k^{\text{raw}}),
+\end{aligned}
+\end{equation}
+with decay rate $\alpha = 0.35$. Finally, \texttt{StaleStateContextProjector} concatenates $\bar{\mathbf{m}}_j^t$, $4\mathrm{D}$ freshness/validity indicators $[\bar{\Delta}_j^t, \bar{\Sigma}_j^t, \mathbb{I}_{\text{cache}}, \bar{\rho}_j^t]$, and $+8\mathrm{D}$ urgency-weighted relative kinematic features (urgent mean $[\Delta\mathbf{p}, \Delta\mathbf{v}]$ weighted by $w_{kj}(0.5+R_{jk})$ plus top-urgency peer vector) into the $16\mathrm{D}$ communication context $\mathbf{c}_j^t = \tanh(\mathrm{LN}(W_c \mathbf{r}_j^t + \mathbf{b}_c)) \in \mathbb{R}^{16}$.
+
+\subsection{Stages 5--6: Continuous Actor, Std-Scaled CTDE Critic, and Losses}
+Each robot's decentralized continuous actor maps $[\mathbf{z}_i^t \parallel \mathbf{c}_i^t] \in \mathbb{R}^{80}$ to mean velocity and log-std parameters $(\boldsymbol{\mu}_i^t, \boldsymbol{\sigma}_i^t)$, sampling $\mathbf{a}_i^t$ within $\mathcal{B}_2$. During centralized optimization, \texttt{CentralizedValueCritic} concatenates the robot's local observation and the running-normalized global state $[\mathbf{o}_i^t \parallel \mathbf{s}_{\text{norm}}^t] \in \mathbb{R}^{137}$ to compute $V_\phi(\mathbf{o}_i^t, \mathbf{s}^t)$ and Generalized Advantage Estimates $\hat{A}_i^t$ ($\lambda_{\text{GAE}}=0.95$) \cite{schulman2016gae}.
+
+To eliminate value-clipping stagnation on rewards spanning $[-15, +60]$ observed in standard fixed $\epsilon=0.2$ clipping \cite{schulman2017ppo}, we introduce \textbf{return-standard-deviation-scaled value clipping}:
+\begin{equation}
+\epsilon_v = \max\!\left(\epsilon,\ \epsilon \cdot \max\big(\mathrm{std}(\hat{G}),\ 1.0\big)\right),
+\end{equation}
+where $V_{\text{clip}} = V_{\text{old}} + \mathrm{clip}(V_\phi - V_{\text{old}}, -\epsilon_v, \epsilon_v)$ and $\mathcal{L}_V = \frac{1}{2}\mathbb{E}[\max((V_\phi - \hat{G})^2, (V_{\text{clip}} - \hat{G})^2)]$, paired with a cosine learning-rate schedule decaying to $\eta_{\min} = 0.15\eta_0$. Crucially, the shared actor/communication objective optimizes the joint PPO clipped surrogate across action, trigger gate, recipient count, and ordered selection heads augmented by two training-only supervision signals:
+\begin{equation}
+\begin{aligned}
+\mathcal{L}_{\text{total}} &= \mathcal{L}_{\text{PPO}}^{\text{act}} + \mathcal{L}_{\text{PPO}}^{\text{trig}} + \mathcal{L}_{\text{PPO}}^{\text{route}} \\
+&\quad + \lambda_{\text{risk}} \mathcal{L}_{\text{risk}} + \lambda_{\text{msg}} \mathcal{L}_{\text{msg\_aux}} - c_H \mathcal{H},
+\end{aligned}
+\end{equation}
+where $\mathcal{L}_{\text{risk}}$ ($\lambda_{\text{risk}}{=}0.10$) calibrates $(R_i^t, \sigma_i^t)$ against true collision/near-miss labels and $\mathcal{L}_{\text{msg\_aux}}$ ($\lambda_{\text{msg}}{=}0.05$) decodes $8\mathrm{D}$ sender kinematics/cargo/risk targets from the $12\mathrm{D}$ compressed message vector so channel representations remain physically grounded even under sparse traffic. Algorithm~\ref{alg:r2cmappo} summarizes the execution and update loop.
+
+\begin{algorithm}[t]
+\caption{R2C-MAPPO Execution and CTDE Training Loop}
+\label{alg:r2cmappo}
+\begin{algorithmic}[1]
+\STATE Initialize GRU encoder, risk head, trigger, adaptive router, raw encoder, projector, actor $\theta$, critic $\phi$, and ACK table $\hat{\rho}_{ij} \leftarrow 0.85$.
+\FOR{rollout update $u = 1, \dots, U_{\max}$}
+    \FOR{step $t = 0, \dots, T-1$ across active robots $i \in \mathcal{N}$}
+        \STATE Update $\hat{\mathbf{p}}_{ji}^t, \Sigma_{ji}^t, \bar{\mathbf{m}}_i^t, g_{\text{fresh},i}^t$ from $\text{AoIMessageCache}_i$; fuse $+8\mathrm{D}$ urgency $\rightarrow \mathbf{c}_i^t$.
+        \STATE Encode $\mathbf{z}_i^t \leftarrow \mathrm{GRU}(\mathbf{o}_i^t, \mathbf{z}_i^{t-1})$ and predict local risk $(R_i^t, \sigma_i^t)$.
+        \STATE Sample Bernoulli trigger $g_i^t$ conditioned on $[\mathbf{z}_i^t, R_i^t, \sigma_i^t, \tilde{\Delta}_i^o, \bar{\Delta}_i^t, \bar{\Sigma}_i^t, \bar{\rho}_i^t, c_i^{\text{cd}}]$.
+        \IF{$g_i^t = 1$}
+            \STATE Sample $K_i^t \in \{0..K_{\max}\}$ and ordered recipients $\mathcal{J}_i^t$ via Eq.~(7); emit $80\text{ B}$ raw packets $\mathbf{m}_i^{\text{raw}}$ to $\mathcal{C}$.
+        \ENDIF
+        \STATE Execute $\mathbf{a}_i^t \sim \pi_\theta(\cdot \mid [\mathbf{z}_i^t \parallel \mathbf{c}_i^t])$; advance channel $\mathcal{C}$, deliver packets, and update causal $\hat{\rho}_{ij}^{t+1}$.
+    \ENDFOR
+    \STATE Compute GAE returns $\hat{G}$ and advantages $\hat{A}$ via centralized $V_\phi(\mathbf{o}_i^t, \mathbf{s}_{\text{norm}}^t)$.
+    \FOR{PPO epoch $e = 1, \dots, 4$}
+        \STATE Update policy/comm heads via Eq.~(13) and critic $V_\phi$ via $\epsilon_v$-scaled clipping (Eq.~(12)).
+    \ENDFOR
+    \STATE Step cosine learning-rate scheduler ($\eta_0 \rightarrow 0.15\eta_0$).
+\ENDFOR
+\end{algorithmic}
+\end{algorithm}
+
+% =========================================================================
+% SECTION IV: EXPERIMENTAL SETUP
+% =========================================================================
+\section{Experimental Setup}
+
+\subsection{Dynamic Environment and Leakage-Free Seed Partitioning}
+All experiments are conducted in a custom continuous-space $2\mathrm{D}$ dynamic environment simulator supporting variable robot fleets ($N \in \{2,4,6,8\}$), multi-ray LiDAR sensing, dynamic pick-up/delivery task arrivals, stochastic corridor hazards, inter-robot collision physics, and the stateful directed RF channel simulator $\mathcal{C}$. To prevent geometry memorization and guarantee zero train-test contamination, procedural layout seeds are strictly disjoint: \texttt{TRAIN\_LAYOUT\_SEEDS} (indices $1000\text{--}1999$), \texttt{VAL\_LAYOUT\_SEEDS} ($5000\text{--}5199$), and \texttt{TEST\_LAYOUT\_SEEDS} ($8000\text{--}8499$). Primary policies train exclusively on \texttt{medium} $N=4$ layouts ($120$ steps/episode) and are evaluated zero-shot across unseen layouts (\texttt{small}, \texttt{medium}, \texttt{large}, \texttt{bottleneck}), unseen fleet sizes, and degraded wireless regimes. Table~\ref{tab:env_params} summarizes environment reward weights and key R2C-MAPPO hyperparameters.
+
+\begin{table}[t]
+\centering
+\caption{Environment Rewards and R2C-MAPPO Hyperparameters}
+\label{tab:env_params}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.18}
+\resizebox{\columnwidth}{!}{
+\begin{tabular}{|l|c|l|c|}
+\hline
+\textbf{Env Parameter} & \textbf{Value} & \textbf{R2C Hyperparam.} & \textbf{Value} \\
+\hline
+Obs / Global State Dim & $47\mathrm{D}$ / $90\mathrm{D}$ & Hidden / Msg / Ctx Dim & $64$ / $12$ / $16$ \\
+\hline
+Action Space $\mathcal{A}_i$ & $\mathcal{B}_2 \subset \mathbb{R}^2$ & Wire Packet Size $B_{\text{pkt}}$ & $80\text{ B}$ \\
+\hline
+Progress / Pick / Deliv. & $5.0$ / $4.0$ / $10.0$ & Eval Threshold $\tau$ & $0.65$ (v3.1), $0.60$ (v3.2) \\
+\hline
+On-Time Delivery Bonus & $+2.0$ & Cache Max Age / $\alpha$ & $5\text{ steps}$ / $0.35$ \\
+\hline
+Collision / Near-Miss & $-0.25$ / $-0.02$ & $\text{lr}_{\text{act}}$ / $\text{lr}_{\text{crit}}$ / $\text{lr}_{\text{comm}}$ & $3{\times}10^{-4}$ / $5{\times}10^{-4}$ / $3{\times}10^{-4}$ \\
+\hline
+Msg / Byte Cost & $0.01$ / $10^{-4}$ & $\lambda_{\text{risk}}$ / $\lambda_{\text{msg}}$ / $\gamma$ / $\lambda_{\text{GAE}}$ & $0.10$ / $0.05$ / $0.99$ / $0.95$ \\
+\hline
+\end{tabular}
+}
+\end{table}
+
+\subsection{Cross-Paradigm Baselines and Compute Transparency}
+To establish an exhaustive comparison across classical machine learning, supervised deep learning, discrete value-based MARL, and SOTA continuous CTDE protocols, we benchmark four algorithm families over $3$ independent random seeds ($\{42, 101, 202\}$):
+\begin{enumerate}
+    \item \textbf{Classical ML Behavioral Cloning ($5$ models):} Linear Ridge ($\alpha=1.0$), Decision Tree (\texttt{max\_depth=14}), $k$-NN ($k=15$, distance-weighted), Random Forest ($50$ trees, \texttt{max\_depth=16}), and HistGradientBoosting ($120$ iterations) trained via expert \texttt{Heuristic-A*} rollouts collected strictly from \texttt{TRAIN\_LAYOUT\_SEEDS} ($230{,}400$ transitions across $3$ disjoint training pools; $15{,}360$ validation transitions).
+    \item \textbf{Supervised Deep Learning Behavioral Cloning ($4$ models):} Feedforward \texttt{DL-MLP} ($47{\rightarrow}128{\rightarrow}128{\rightarrow}2$), residual \texttt{DL-ResMLP}, recurrent sequence \texttt{DL-GRU} (trained over full $120$-step trajectories), and multi-head self-attention \texttt{DL-Transformer}, optimized for $18$ epochs with AdamW on identical expert demonstrations.
+    \item \textbf{Discrete Value-Based Deep RL ($2$ models, $50\text{K}$ steps):} Independent Double-DQN (\texttt{IDQN}) and monotonic mixing \texttt{QMIX} \cite{rashid2018qmix} executed over the $5$-action discrete variant of \texttt{WarehouseEnv}.
+    \item \textbf{SOTA Continuous MARL Protocols ($500\text{K}$ steps):} \texttt{Heuristic-A*}, \texttt{IPPO}, \texttt{MAPPO (No Comm)}, \texttt{Dense MAPPO} (broadcast), \texttt{IC3Net-Style} \cite{singh2019ic3net}, \texttt{TarMAC-Style} \cite{das2019tarmac}, \texttt{TGN-APC-Style}, \texttt{MA-DyRoLT-Style} \cite{liang2026madyrolt}, \texttt{R2C-MAPPO v3.2 Sparse}, and \texttt{R2C-MAPPO v3.1}.
+\end{enumerate}
+
+\noindent \textbf{Compute Environment Fairness:} All $500\text{K}$ policy-gradient MARL baselines and R2C-MAPPO runs were trained under unified PPO rollout buffers and channel conditions, while the classical ML, supervised DL behavioral-cloning, and $50\text{K}$ discrete IDQN/QMIX benchmarks were trained and evaluated strictly on a local CPU host (12th Gen Intel Core i5-1240P, 12 cores / 16 threads). Because ML/DL policies run fast vectorized CPU matrix/tree operations and PPO throughput in our compact $47\mathrm{D}$ kinematics environment is actually higher on CPU ($148.5\text{ steps/s}$) than CUDA due to host-device micro-batch latency ($97.5\text{ steps/s}$), closed-loop episode evaluations remain apples-to-apples on the identical held-out test suite, while differences in supervision paradigm (offline expert imitation vs.\ $50\text{K}$ discrete RL vs.\ $500\text{K}$ online CTDE) are explicitly reported in every comparison table.
+
+% =========================================================================
+% SECTION V: RESULTS AND DISCUSSION
+% =========================================================================
+\section{Results and Discussion}
+
+\subsection{Classical ML Model Comparisons}
+Table~\ref{tab:ml_models} reports held-out test performance across five classical supervised regressors alongside the deterministic \texttt{Heuristic-A*} expert that generated their training demonstrations and \texttt{R2C-MAPPO v3.1}. Linear Ridge fails to capture non-linear obstacle avoidance boundaries, collapsing into repeated collisions ($202.3$ per episode, $-11.86$ return, $0.00$ orders). Tree-based non-linear ensembles substantially reduce open-loop MSE (\texttt{HistGradientBoosting} reaches $0.1230$), lifting closed-loop return to $32.57 \pm 3.48$ and $3.75$ completed orders. Nevertheless, every supervised ML baseline suffers from offline covariate shift \cite{ross2011dagger} and lacks multi-agent communication or proactive yield negotiation, trailing \texttt{Heuristic-A*} ($43.68$) by over $11$ points and trailing \texttt{R2C-MAPPO v3.1} ($53.94 \pm 0.60$) by $+21.37$ return points ($-39.6\%$).
+
+\begin{table}[t]
+\centering
+\caption{Classical Machine Learning Baselines vs.\ Heuristic-A* and R2C-MAPPO (3 Seeds, Held-Out Test Split)}
+\label{tab:ml_models}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.18}
+\resizebox{\columnwidth}{!}{
+\begin{tabular}{|l|c|c|c|c|c|}
+\hline
+\textbf{Model (Paradigm)} & \textbf{Fit (s)} & \textbf{Val MSE} & \textbf{Return $\pm$ CI95} & \textbf{Orders} & \textbf{Coll.} \\
+\hline
+Linear Ridge (ML BC) & $0.04$ & $0.2409$ & $-11.86 \pm 1.79$ & $0.00$ & $202.3$ \\
+\hline
+$k$-NN, $k{=}15$ (ML BC) & $0.02$ & $0.2176$ & $9.22 \pm 3.40$ & $1.42$ & $101.2$ \\
+\hline
+Decision Tree (ML BC) & $1.9$ & $0.1786$ & $21.83 \pm 8.96$ & $2.71$ & $96.9$ \\
+\hline
+Random Forest (ML BC) & $7.0$ & $0.1312$ & $25.98 \pm 0.94$ & $3.21$ & $94.0$ \\
+\hline
+HistGradientBoosting (ML BC) & $1.8$ & $0.1230$ & $32.57 \pm 3.48$ & $3.75$ & $44.3$ \\
+\hline
+Heuristic-A* (Planner Expert) & --- & --- & $43.68 \pm 0.00$ & $4.62$ & $2.4$ \\
+\hline
+\textbf{R2C-MAPPO v3.1 (500K RL)} & --- & --- & $\mathbf{53.94 \pm 0.60}$ & $\mathbf{6.37}$ & $54.7$ \\
+\hline
+\end{tabular}
+}
+\end{table}
+
+\subsection{Deep Learning Model and Backbone Comparisons}
+Table~\ref{tab:dl_models} compares supervised neural behavioral cloning (\texttt{DL-MLP}, \texttt{DL-ResMLP}, \texttt{DL-GRU}, \texttt{DL-Transformer}), discrete value-based deep RL (\texttt{IDQN}, \texttt{QMIX} @ $50\text{K}$), and deep policy-gradient MARL architectures (\texttt{E7a ResMLP}, \texttt{E7b GRU}, \texttt{IPPO}, \texttt{MAPPO}, \texttt{R2C-MAPPO}). Among supervised DL models, \texttt{DL-ResMLP} ($32.45$) and \texttt{DL-Transformer} ($32.50$) sharply lower collision counts ($9.8$ and $12.8$) compared to tree regressors ($44.3\text{--}96.9$) via smooth continuous action manifolds, while \texttt{DL-GRU} overfits offline teacher open-loop states (MSE $0.2217$, return $14.38$). When interactive trial-and-error optimization is permitted, discrete \texttt{IDQN} achieves $48.76 \pm 1.42$ return ($5.62$ orders) in just $50\text{K}$ steps, whereas vanilla \texttt{QMIX} collapses to $-1.92 \pm 6.43$ ($0.21$ orders, $78.5$ collisions, $28.96$ deadlock steps) because feeding unnormalized $90\mathrm{D}$ global states across randomized procedural obstacle layouts into a monotonic mixing hypernetwork induces severe non-stationary credit-assignment drift under $50\text{K}$ sample budgets \cite{rashid2018qmix,dewitt2020ippo}. Extending to $500\text{K}$ continuous CTDE with reliability-aware communication yields the overall peak performance of $53.94 \pm 0.60$ ($6.37$ orders). Fig.~\ref{fig:mldl} visualizes this cross-paradigm hierarchy across all model families.
+
+\begin{table}[t]
+\centering
+\caption{Deep Learning Architecture and Value/Policy Deep RL Comparisons (3 Seeds)}
+\label{tab:dl_models}
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.18}
+\resizebox{\columnwidth}{!}{
+\begin{tabular}{|l|l|c|c|c|c|}
+\hline
+\textbf{Model} & \textbf{Family / Budget} & \textbf{MSE / Time} & \textbf{Return $\pm$ CI95} & \textbf{Orders} & \textbf{Coll.} \\
+\hline
+DL-GRU & Temporal BC (18 ep) & $0.2217$ / $10.0$s & $14.38 \pm 3.59$ & $1.46$ & $25.4$ \\
+\hline
+DL-MLP & Feedfwd BC (18 ep) & $0.1641$ / $14.8$s & $30.25 \pm 0.86$ & $3.04$ & $15.2$ \\
+\hline
+DL-ResMLP & Residual BC (18 ep) & $0.1664$ / $23.4$s & $32.45 \pm 1.54$ & $3.29$ & $\mathbf{9.8}$ \\
+\hline
+DL-Transformer & Attention BC (18 ep) & $0.1519$ / $38.6$s & $32.50 \pm 4.05$ & $3.29$ & $12.8$ \\
+\hline
+IDQN & Discrete Deep RL (50K) & --- / $189.5$s & $48.76 \pm 1.42$ & $5.62$ & $35.2$ \\
+\hline
+QMIX \cite{rashid2018qmix} & Value CTDE (50K) & --- / $226.6$s & $-1.92 \pm 6.43$ & $0.21$ & $78.5$ \\
+\hline
+E7a ResMLP & R2C Backbone (50K) & --- & $17.31 \pm 9.01$ & $2.83$ & $172.5$ \\
+\hline
+E7b GRU & R2C Backbone (50K) & --- & $17.64 \pm 3.31$ & $2.54$ & $138.8$ \\
+\hline
+IPPO \cite{dewitt2020ippo} & Deep Actor (500K) & --- & $52.53 \pm 1.71$ & $6.12$ & $50.0$ \\
+\hline
+MAPPO \cite{yu2022mappo} & Deep CTDE (500K) & --- & $48.92 \pm 1.52$ & $6.21$ & $94.3$ \\
+\hline
+\textbf{R2C-MAPPO v3.1} & \textbf{Deep CTDE+Comm} & --- & $\mathbf{53.94 \pm 0.60}$ & $\mathbf{6.37}$ & $54.7$ \\
+\hline
+\end{tabular}
+}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig5_ml_dl_comparison.pdf}
+\caption{Cross-paradigm evaluation on held-out test environments comparing classical ML behavioral cloning, supervised DL architectures, $50\text{K}$ discrete deep RL, and $500\text{K}$ continuous CTDE actors.}
+\label{fig:mldl}
+\end{figure}
+
+\subsection{SOTA Multi-Agent Communication Benchmark (12 RF Regimes)}
+Table~\ref{tab:sota_12sc} presents the $500\text{K}$ comparison averaged across $12$ stochastic RF channel regimes (\texttt{default\_ge}, \texttt{ideal}, independent drops $5\text{--}30\%$, delays $50\text{--}200\text{ ms}$, \texttt{burst\_ge}, \texttt{bw\_limited\_256B}, and \texttt{combined\_stress}), together with exact \texttt{default\_ge}, $256\text{ B/step}$, and \texttt{combined\_stress} slices. As shown in Fig.~\ref{fig:pareto}, R2C-MAPPO v3.1 occupies the optimal upper-left Pareto corner, ranking $\#1$ in mean return ($53.51$) and $\#1$ on \texttt{default\_ge} ($53.94 \pm 0.60$, lowest seed variance across all learned models) while transmitting only $10.7$ messages per episode ($93.2\%$ PDR, $82.8\text{ ms}$ AoI). Compared against Dense MAPPO ($44.49$, $1440.0$ msgs, $76.6\%$ PDR), R2C-MAPPO improves return by $+9.02$ ($+20.3\%$) while eliminating $99.3\%$ of channel traffic. Against targeted-attention TarMAC-MAPPO ($49.10$, $478.7$ msgs), R2C-MAPPO gains $+4.41$ return ($+9.0\%$) with $97.8\%$ fewer messages. Notably, dense temporal-graph \texttt{TGN-APC} suffers catastrophic channel overload ($1440.0$ msgs, $26.54$ return), while \texttt{IC3Net} ($39.46$) and \texttt{MA-DyRoLT} ($37.40$) underperform because uncalibrated or fixed-$K$ gates fail to anticipate physical RF burst drops. Fig.~\ref{fig:curves} tracks deterministic validation return and critic explained variance across the $500\text{K}$ training horizon, confirming smooth monotonic progression without collapse.
+
+\begin{table*}[t]
+\centering
+\caption{State-of-the-Art Comparison Across 12 Stochastic RF Channel Regimes at 500K Steps (3 Seeds)}
+\label{tab:sota_12sc}
+\setlength{\tabcolsep}{4.5pt}
+\renewcommand{\arraystretch}{1.18}
+\resizebox{\textwidth}{!}{
+\begin{tabular}{|l|c|c|c|c|c|c|c|c|c|}
+\hline
+\textbf{Model} & \textbf{12-Sc Ret.} & \textbf{Default GE ($\pm$CI)} & \textbf{256\,B Cap} & \textbf{Comb. Stress} & \textbf{Orders} & \textbf{Msgs/Ep} & \textbf{PDR} & \textbf{AoI (ms)} & \textbf{Coll.} \\
+\hline
+Heuristic-A* & $43.68$ & $43.68 \pm 0.00$ & $43.68$ & $43.68$ & $4.62$ & $0.0$ & $1.000$ & $0.0$ & $2.4$ \\
+\hline
+IPPO \cite{dewitt2020ippo} & $52.53$ & $52.53 \pm 1.71$ & $52.53$ & $\mathbf{52.53}$ & $6.12$ & $0.0$ & $1.000$ & $0.0$ & $50.0$ \\
+\hline
+MAPPO (No Comm) \cite{yu2022mappo} & $48.92$ & $48.92 \pm 1.52$ & $48.92$ & $48.92$ & $6.21$ & $0.0$ & $1.000$ & $0.0$ & $94.3$ \\
+\hline
+Dense MAPPO & $44.49$ & $44.55 \pm 1.92$ & $44.32$ & $45.15$ & $6.29$ & $1440.0$ & $0.766$ & $112.6$ & $77.0$ \\
+\hline
+IC3Net-Style \cite{singh2019ic3net} & $39.46$ & $39.92 \pm 4.56$ & $40.45$ & $40.20$ & $4.75$ & $131.7$ & $0.878$ & $82.4$ & $68.7$ \\
+\hline
+TarMAC-Style \cite{das2019tarmac} & $49.10$ & $48.39 \pm 6.73$ & $49.96$ & $49.13$ & $6.26$ & $478.7$ & $0.878$ & $103.5$ & $69.2$ \\
+\hline
+TGN-APC-Style & $26.54$ & $28.84 \pm 10.01$ & $26.43$ & $26.85$ & $3.74$ & $1440.0$ & $0.766$ & $126.7$ & $54.0$ \\
+\hline
+MA-DyRoLT-Style \cite{liang2026madyrolt} & $37.40$ & $37.55 \pm 5.33$ & $37.87$ & $39.43$ & $4.45$ & $167.6$ & $0.896$ & $89.6$ & $62.6$ \\
+\hline
+R2C-MAPPO v3.2 Sparse (Ours) & $51.97$ & $53.73 \pm 4.98$ & $52.21$ & $50.93$ & $\mathbf{6.41}$ & $44.0$ & $0.905$ & $129.7$ & $67.8$ \\
+\hline
+\textbf{R2C-MAPPO v3.1 (Ours)} & $\mathbf{53.51}$ & $\mathbf{53.94 \pm 0.60}$ & $\mathbf{53.17}$ & $52.26$ & $6.37$ & $\mathbf{10.7}$ & $\mathbf{0.932}$ & $\mathbf{82.8}$ & $54.7$ \\
+\hline
+\end{tabular}
+}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig1_pareto_return_vs_messages.pdf}
+\caption{Communication-efficiency Pareto frontier across $12$ RF regimes ($500\text{K}$, $3$ seeds). R2C-MAPPO v3.1 achieves top return ($53.51$) at minimal active messaging ($10.7$ msgs/ep).}
+\label{fig:pareto}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig2_training_progression_curves.pdf}
+\caption{Deterministic validation return progression (left) and smoothed centralized critic explained variance (right) across $500\text{K}$ environment steps.}
+\label{fig:curves}
+\end{figure}
+
+\subsection{Zero-Shot Bottleneck Scalability, Occlusion Stress, and Statistical Significance}
+Whereas Medium $N=4$ layouts remain relatively navigable without heavy peer signaling (explaining why non-communicating \texttt{IPPO} reaches $52.53$), single-lane bottlenecks and dense fleets sharply expose coordination failures. Table~\ref{tab:generalization_stress} evaluates zero-shot transfer of the $N=4$-trained checkpoints to unseen \texttt{bottleneck} geometries ($N \in \{2,4,6,8\}$) as well as severe $N=6$ congestion, $256\text{ B/step}$ bandwidth caps, and rack LoS occlusion (\texttt{occluded\_ge}, \texttt{occluded\_stress}).
+
+As shown in Fig.~\ref{fig:scalability}, Dense MAPPO collapses monotonically from $51.08$ ($N=2$) down to $12.36$ ($N=8$), whereas R2C-MAPPO v3.1 sustains $40.05$ at $N=8$---more than triple Dense MAPPO and $+5.78$ ahead of \texttt{IPPO} ($34.27$). Under \texttt{bn\_N6\_bw\_256B} (Fig.~\ref{fig:stress}), Dense MAPPO and TGN-APC flood the queue with $3600$ messages/episode, collapsing PDR to $0.100$ and return to $19.34$ and $10.71$; \texttt{TarMAC} drops to $0.500$ PDR ($37.54$ return); while R2C-MAPPO v3.1 maintains $1.000$ PDR at just $11.0$ messages/ep and achieves $43.84 \pm 0.24$ return ($8.11$ orders). Across \texttt{bn\_N6\_occluded\_ge} and \texttt{bn\_N6\_occluded\_stress}, R2C-MAPPO variants reach $49.89 \pm 1.41$ and $49.97 \pm 3.23$, delivering up to $9.83$ orders per episode. Paired seed significance tests (Table~\ref{tab:generalization_stress} bottom) confirm very large effect sizes ($d = 2.79\text{--}8.34$) over competing baselines, with statistically significant Holm--Bonferroni adjusted improvements ($p_{\text{Holm}}=0.0463$ vs.\ Dense MAPPO; $p_{\text{Holm}}=0.0333$ vs.\ TGN-APC) even under conservative $n=3$ seed sample power.
+
+\begin{table*}[t]
+\centering
+\caption{Zero-Shot Topology Scalability, Bottleneck $N=6$ Stress, and Paired Statistical Significance ($500\text{K}$, 3 Seeds)}
+\label{tab:generalization_stress}
+\setlength{\tabcolsep}{4.5pt}
+\renewcommand{\arraystretch}{1.18}
+\resizebox{\textwidth}{!}{
+\begin{tabular}{|l|c|c|c|c|c|c|c|c|c|}
+\hline
+\textbf{Model} & \textbf{BN $N{=}2$} & \textbf{BN $N{=}4$} & \textbf{BN $N{=}6$} & \textbf{BN $N{=}8$} & \textbf{Med $N{=}8$} & \textbf{BN $N{=}6$ 256B} & \textbf{256B PDR} & \textbf{BN $N{=}6$ Occl.} & \textbf{BN6 Comb.} \\
+\hline
+Dense MAPPO & $51.08$ & $36.55$ & $22.96$ & $12.36$ & $23.08$ & $19.34$ & $0.100$ & $29.27$ & $23.29$ \\
+\hline
+TGN-APC-Style & $33.71$ & $23.58$ & $11.24$ & $2.41$ & $10.22$ & $10.71$ & $0.100$ & $17.88$ & $12.20$ \\
+\hline
+IC3Net-Style & $42.99$ & $27.67$ & $22.17$ & $14.94$ & $23.01$ & $18.86$ & $0.622$ & $35.08$ & $22.96$ \\
+\hline
+MA-DyRoLT-Style & $39.78$ & $33.88$ & $26.15$ & $23.09$ & $26.31$ & $29.50$ & $0.815$ & $33.93$ & $27.28$ \\
+\hline
+TarMAC-Style & $52.97$ & $37.86$ & $34.46$ & $29.42$ & $37.33$ & $37.54$ & $0.500$ & $44.76$ & $33.74$ \\
+\hline
+MAPPO (No Comm) & $52.08$ & $42.56$ & $32.83$ & $29.81$ & $39.66$ & $32.83$ & --- & $37.13$ & $32.83$ \\
+\hline
+IPPO & $\mathbf{55.54}$ & $47.01$ & $39.76$ & $34.27$ & $42.51$ & $39.76$ & --- & $47.99$ & $39.76$ \\
+\hline
+R2C-MAPPO v3.2 & $54.17$ & $43.09$ & $40.59$ & $35.63$ & $\mathbf{42.89}$ & $38.94$ & $0.976$ & $48.17$ & $41.30$ \\
+\hline
+\textbf{R2C-MAPPO v3.1} & $55.15$ & $\mathbf{48.33}$ & $\mathbf{42.58}$ & $\mathbf{40.05}$ & $42.63$ & $\mathbf{43.84}$ & $\mathbf{1.000}$ & $\mathbf{49.89}$ & $\mathbf{42.61}$ \\
+\hline
+\multicolumn{10}{|l|}{\textit{Selected Paired Seed Tests (R2C-MAPPO v3.1 vs.\ Baselines, $n=3$ seeds):}} \\
+\multicolumn{10}{|l|}{\quad $\bullet$ \texttt{default\_ge}: vs.\ Dense ($\Delta{=}+9.39,\ d{=}4.42,\ p{=}0.0166$); vs.\ MA-DyRoLT ($+16.39,\ d{=}3.93,\ p{=}0.0209$); vs.\ IC3Net ($+14.02,\ d{=}3.15,\ p{=}0.0320$).} \\
+\multicolumn{10}{|l|}{\quad $\bullet$ \texttt{bn\_N6\_bw\_256B}: vs.\ Dense ($+24.51,\ d{=}6.54,\ p{=}0.0077,\ p_{\text{Holm}}{=}\mathbf{0.0463}$); vs.\ TGN-APC ($+33.13,\ d{=}8.34,\ p{=}0.0048,\ p_{\text{Holm}}{=}\mathbf{0.0333}$).} \\
+\hline
+\end{tabular}
+}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig3_bottleneck_fleet_scalability.pdf}
+\caption{Zero-shot transfer to unseen \texttt{bottleneck} topology as active AMR count scales ($N = 2 \rightarrow 8$): episode return (left) and log-scale communication traffic (right).}
+\label{fig:scalability}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig4_bandwidth_and_bottleneck_stress.pdf}
+\caption{Packet Delivery Ratio under $256\text{ B/step}$ congestion (left) and Bottleneck $N=6$ return comparisons across baselines (right).}
+\label{fig:stress}
+\end{figure}
+
+\subsection{Comprehensive Ablation Study}
+\label{sec:ablation}
+Table~\ref{tab:ablation} and Fig.~\ref{fig:ablation} document our systematic three-tier ablation study explaining how each design change contributes to overall performance---including critical negative findings that prevented naive regressions.
+
+\textbf{Stage-1 Architectural Recovery ($50\text{K}$, 3 seeds):} Starting from the baseline \texttt{E0\_orig\_r2c\_v2} ($2.47 \pm 2.03$, effectively collapsed due to embedding drift across AoI caches, normalized silence leakage, and fixed $\epsilon=0.2$ critic clipping), disabling stale latent caching (\texttt{E1}, $15.57$) and introducing receiver-side raw-state re-encoding (\texttt{E3}, $13.76$, cutting collisions from $92.2$ down to $63.6$) immediately restore policy learning. Stabilizing PPO optimization via GRU temporal encoding plus cosine LR and value clipping (\texttt{E7b}) elevates deterministic return to $17.64 \pm 3.31$ (validation peak $21.60$). Adding agent-specific state concatenation to the centralized critic (\texttt{E9a}) lifts return further to $18.51$, and unifying raw-state re-encoding, unnormalized freshness gating, $+8\mathrm{D}$ urgency fusion, and \texttt{std\_scaled} value clipping in \texttt{E10f (v3.1)} achieves $20.33 \pm 5.55$ at $50\text{K}$ ($+17.86$ over \texttt{E0}, $+723\%$). Crucially, two plausible additions regressed performance in controlled tests: forcing a hard minimum recipient floor \texttt{min\_k=1} alongside stability fixes (\texttt{E8e}, $14.10$) disrupted policy-gradient credit assignment, and exposing raw scalar risk scores directly to the actor (\texttt{E8b}, $7.07 \pm 2.92$) destabilized velocity actions via conflicting penalty gradients.
+
+\textbf{Multi-Budget Scaling ($50\text{K}\rightarrow 500\text{K}$) and Component Isolation:} Across longer training budgets, \texttt{E7b} plateaus early ($37.82$ at $250\text{K}$), whereas \texttt{E10f (v3.1)} scales cleanly ($20.33 \rightarrow 38.07 \rightarrow 50.06 \rightarrow 53.48$) and \texttt{E10g (v3.2 Sparse)} converges in parallel ($37.36 \rightarrow 48.78 \rightarrow 53.10$). Earlier $50\text{K}$ legacy v2 component-drop probes (\texttt{R1}--\texttt{R4}) further illustrate the hazard of partial communication designs: removing the risk head (\texttt{R1\_no\_risk}) collapses transmissions to $0.0$ ($12.21$ return), disabling causal ACK reliability (\texttt{R3\_no\_link\_rel}) drops return to $8.59$, and caching raw vectors without AoI prediction (\texttt{R4\_no\_aoi\_pred}) plunges to $3.63$---confirming why \textbf{C1}--\textbf{C4} must act cohesively.
+
+\begin{table}[t]
+\centering
+\caption{Three-Tier Ablation Study: v2 $\rightarrow$ v3.1 Stage-1 Fixes, Negative Findings, and $50\text{K}\rightarrow 500\text{K}$ Budget Scaling}
+\label{tab:ablation}
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.18}
+\resizebox{\columnwidth}{!}{
+\begin{tabular}{|l|c|c|c|c|}
+\hline
+\textbf{Variant / Configuration} & \textbf{Steps} & \textbf{Return $\pm$ CI95} & \textbf{Ord.} & \textbf{Msgs} \\
+\hline
+\multicolumn{5}{|l|}{\textit{Part A: Stage-1 Architectural Evolution \& Negative Tests (3 Seeds)}} \\
+\hline
+E0: Baseline R2C v2 & 50K & $2.47 \pm 2.03$ & $0.21$ & $0.0$ \\
+\hline
+E1: No Stale Latent Cache & 50K & $15.57 \pm 2.41$ & $1.54$ & $9.0$ \\
+\hline
+E3: Raw Re-Encode Cache & 50K & $13.76 \pm 5.43$ & $1.42$ & $26.8$ \\
+\hline
+E5: Routing Min-$k=1$ Only & 50K & $18.35 \pm 7.78$ & $2.04$ & $49.0$ \\
+\hline
+E7a: ResMLP + Stab. Opt. & 50K & $17.31 \pm 9.01$ & $2.83$ & $0.8$ \\
+\hline
+E7b: GRU + Cosine + Fixed Clip & 50K & $17.64 \pm 3.31$ & $2.54$ & $9.2$ \\
+\hline
+E8b: ResMLP + Actor Risk Leak (Neg.) & 50K & $7.07 \pm 2.92$ & $1.42$ & $461.8$ \\
+\hline
+E8e: GRU + Min-$k=1$ + Stab. (Neg.) & 50K & $14.10 \pm 5.45$ & $2.12$ & $0.0$ \\
+\hline
+E9a: Agent + Norm State Critic & 50K & $18.51 \pm 7.35$ & $2.50$ & $17.6$ \\
+\hline
+\textbf{E10f: Unified v3.1 (Std-Scaled)} & \textbf{50K} & $\mathbf{20.33 \pm 5.55}$ & $\mathbf{2.75}$ & $\mathbf{12.5}$ \\
+\hline
+\multicolumn{5}{|l|}{\textit{Part B: Multi-Budget Convergence Trajectory (3 Seeds, Det. Final)}} \\
+\hline
+E7b: Early v3 (100K / 250K) & 100K/250K & $40.36$ / $37.82$ & --- & --- \\
+\hline
+E10g: v3.2 Sparse (100K/250K/500K) & 100K--500K & $37.36 / 48.78 / 53.10$ & --- & --- \\
+\hline
+\textbf{E10f: v3.1 (100K/250K/500K)} & \textbf{100K--500K} & $\mathbf{38.07 / 50.06 / 53.48}$ & --- & --- \\
+\hline
+\multicolumn{5}{|l|}{\textit{Part C: Component Isolation Diagnostics in Legacy v2 (50K, 2 Seeds)}} \\
+\hline
+R1: No Risk Estimator & 50K & $12.21 \pm 3.57$ & $1.31$ & $0.0$ \\
+\hline
+R3: No Causal ACK Reliability & 50K & $8.59 \pm 13.74$ & $1.13$ & $13.1$ \\
+\hline
+R4: No AoI Stale Prediction & 50K & $3.63 \pm 3.42$ & $0.63$ & $23.6$ \\
+\hline
+\end{tabular}
+}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig6_ablation_progression.pdf}
+\caption{Left: Stage-1 $50\text{K}$ architectural recovery from collapsed v2 (\texttt{E0}, $2.47$) through negative ablations (\texttt{E8e}) to unified \texttt{E10f} ($20.33$). Right: convergence scaling across $50\text{K}\rightarrow 500\text{K}$ steps.}
+\label{fig:ablation}
+\end{figure}
+
+% =========================================================================
+% SECTION VI: CONCLUSION AND FUTURE WORK
+% =========================================================================
+\section{Conclusion}
+We presented \textbf{R2C-MAPPO}, a reliability- and risk-aware CTDE framework for communication-efficient cooperative decision-making in dynamic environments over stochastic wireless links. By uniting GRU temporal encoding and TTC risk estimation with causal-ACK adaptive top-$K$ routing, $80$-byte raw-state re-encoding, unnormalized AoI freshness gating, and std-scaled PPO value clipping, R2C-MAPPO resolves both broadcast channel congestion and stale-cache optimization collapse. Across $12$ RF network regimes at $500\text{K}$ steps, R2C-MAPPO v3.1 achieves top return ($53.51$ overall, $53.94 \pm 0.60$ on default Gilbert--Elliott burst links) using just $10.7$ messages/ep ($-99.3\%$ vs.\ Dense MAPPO) while sustaining $100\%$ PDR and $+126.7\%$ return superiority under congested $N=6$, $256\text{ B/step}$ bottlenecks. Extensive cross-paradigm comparisons across classical ML, supervised DL behavioral cloning, discrete deep RL, and systematic ablations confirm the necessity and synergy of each module. Future work will incorporate learned $k$-step trajectory intent forecasting inside the same $80$-byte wire budget alongside sim-to-real deployment over multi-robot ROS~2 UWB/Wi-Fi testbeds.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

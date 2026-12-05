@@ -72,6 +72,12 @@ export interface ResearchResultsPayload {
   has_ablation_results: boolean;
   has_500k_results: boolean;
   has_bottleneck_results: boolean;
+  has_ml_dl_results?: boolean;
+  ml_dl_baselines?: {
+    ml: Array<Record<string, any>>;
+    supervised_dl: Array<Record<string, any>>;
+    discrete_rl: Array<Record<string, any>>;
+  } | null;
   research: any;
   ablation: any;
   suite_500k: {

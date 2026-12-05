@@ -1,0 +1,12 @@
+model,category,seeds,train_time_sec,val_action_mse,return_mean,return_std,return_ci95,orders_mean,orders_std,throughput_1k,collisions_mean,collisions_std,deadlock_steps,infer_ms_step
+Linear Ridge (ML),Linear Regression,3,0.03,0.2409,-11.856,1.5843,1.7928,0.0,0.0,0.0,202.3333,29.4237,18.83,0.233
+Decision Tree (ML),Tree Regressor,3,1.86,0.17859,21.834,7.9176,8.9596,2.7083,0.7324,22.57,96.9167,25.6982,10.71,0.251
+"k-NN (k=15, ML)",Instance-Based ML,3,0.0,0.21763,9.219,3.0032,3.3984,1.4167,0.2887,11.81,101.2083,25.022,0.0,2.683
+Random Forest (ML),Bagged Ensemble ML,3,6.96,0.13122,25.9793,0.8348,0.9446,3.2083,0.1443,26.74,93.9583,14.7676,2.21,18.554
+HistGradientBoosting (ML),Boosted Trees ML,3,1.83,0.12298,32.5721,3.0735,3.478,3.75,0.3307,31.25,44.2917,14.5679,0.0,5.312
+DL-MLP (Supervised BC),Feedforward Deep Net,3,14.8,0.16408,30.2501,0.7635,0.8639,3.0417,0.3146,25.35,15.25,5.4083,0.33,0.588
+DL-ResMLP (Supervised BC),Residual Deep Net,3,23.37,0.1664,32.4542,1.3579,1.5366,3.2917,0.0722,27.43,9.8333,1.7955,0.0,0.665
+DL-GRU (Temporal BC),Recurrent Sequence DL,3,9.99,0.22172,14.3837,3.1729,3.5905,1.4583,0.0722,12.15,25.4167,10.7342,0.0,0.73
+DL-Transformer (Attn BC),Multi-Head Attn DL,3,38.64,0.15189,32.4977,3.5759,4.0465,3.2917,0.4732,27.43,12.7917,6.0935,0.0,0.989
+IDQN (Discrete Deep RL),Value-Based Deep RL,3,189.47,0.0,48.7611,1.2556,1.4208,5.625,0.25,46.88,35.25,0.75,0.0,0.236
+QMIX (Value-Decomp CTDE),CTDE Value Decomposition,3,226.64,0.0,-1.9242,5.6842,6.4323,0.2083,0.2602,1.74,78.4583,12.8485,28.96,0.212

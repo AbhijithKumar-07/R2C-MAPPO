@@ -173,6 +173,7 @@ def get_research_results() -> Dict[str, Any]:
     bn_stats_file = RESEARCH_DIR / "evaluation_500k_bottleneck" / "bottleneck_stats_final.json"
 
     comp_250k = _read_csv_typed(RESEARCH_DIR / "evaluation_250k" / "comparisons_250k.csv")
+    ml_dl_file = RESEARCH_DIR / "ml_dl_baselines" / "ml_dl_benchmark_summary.json"
 
     meta_500k = {}
     if meta_500k_file.exists():
@@ -186,6 +187,8 @@ def get_research_results() -> Dict[str, Any]:
         "has_ablation_results": abl_file.exists(),
         "has_500k_results": len(comp_500k) > 0,
         "has_bottleneck_results": len(bn_rows) > 0,
+        "has_ml_dl_results": ml_dl_file.exists(),
+        "ml_dl_baselines": json.loads(ml_dl_file.read_text(encoding="utf-8")) if ml_dl_file.exists() else None,
         "research": json.loads(res_file.read_text(encoding="utf-8")) if res_file.exists() else None,
         "ablation": json.loads(abl_file.read_text(encoding="utf-8")) if abl_file.exists() else None,
         "suite_500k": {

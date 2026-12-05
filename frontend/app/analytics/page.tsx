@@ -86,24 +86,45 @@ const MODEL_KEY_MAP = [
 
 const FIGURE_ITEMS = [
   {
+    id: "fig_arch_overview",
+    title: "Fig 1 · Channel Challenges vs. R2C-MAPPO Mechanisms (C1–C4)",
+    caption: "Architectural mapping between diagnosed MARL failure modes and R2C-MAPPO mechanisms.",
+  },
+  {
+    id: "fig_arch_pipeline",
+    title: "Fig 2 · Complete 6-Stage R2C-MAPPO CTDE System Architecture",
+    caption: "Decentralized execution pipeline across perception, triggering, RF channel, AoI cache, and centralized CTDE training.",
+  },
+  {
     id: "fig1_pareto_return_vs_messages",
-    title: "Fig 1 · Pareto Efficiency (Mean Return vs Attempted Messages)",
+    title: "Fig 3 · Pareto Efficiency (Mean Return vs Attempted Messages)",
     caption: "12-regime mean across 3 trained seeds; R2C-MAPPO v3.1 dominates at 10.7 msgs/ep.",
   },
   {
     id: "fig2_training_progression_curves",
-    title: "Fig 2 · 500K Training Progression & Critic Explained Variance",
+    title: "Fig 4 · 500K Training Progression & Critic Explained Variance",
     caption: "Deterministic validation return and critic EV across 500K environment steps.",
   },
   {
     id: "fig3_bottleneck_fleet_scalability",
-    title: "Fig 3 · Unseen Bottleneck Scalability (N = 2, 4, 6, 8 AMRs)",
+    title: "Fig 5 · Unseen Bottleneck Scalability (N = 2, 4, 6, 8 AMRs)",
     caption: "Zero-shot transfer to tight bottleneck geometry and dense 8-robot fleets.",
   },
   {
     id: "fig4_bandwidth_and_bottleneck_stress",
-    title: "Fig 4 · 256 B/step Bandwidth & Occluded N=6 Corridor Stress",
+    title: "Fig 6 · 256 B/step Bandwidth & Occluded N=6 Corridor Stress",
     caption: "Communication-efficiency and physical coordination under severe congestion.",
+  },
+  {
+    id: "fig5_ml_dl_comparison",
+    title: "Fig 7 · Cross-Paradigm Comparison (ML vs. DL vs. QMIX/IDQN vs. R2C-MAPPO)",
+    caption: "Held-out evaluation across classical ML, supervised DL behavioral cloning, discrete RL, and continuous CTDE.",
+    requiresMlDl: true,
+  },
+  {
+    id: "fig6_ablation_progression",
+    title: "Fig 8 · Stage-1 Ablation Evolution (v2 → v3.1) & Multi-Budget Scaling",
+    caption: "Step-by-step ablation recovery (+17.86 return at 50K) and scaling from 50K to 500K environment steps.",
   },
 ];
 
@@ -761,6 +782,56 @@ export default function AnalyticsPage() {
               </div>
             </div>
 
+            {/* Cross-Paradigm CPU ML / DL / QMIX Benchmark Table */}
+            {payload?.ml_dl_baselines && (
+              <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50">
+                  <h2 className="text-sm font-bold text-slate-900">
+                    Cross-Paradigm Baselines: Classical ML, Supervised DL & Discrete Value-Based RL (3 Seeds, Held-Out Test Split)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    All classical ML, neural behavioral cloning (MLP, ResMLP, GRU, Transformer), and 50K discrete IDQN/QMIX baselines executed cleanly on local CPU against the strict test split.
+                  </p>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wider text-[11px]">
+                      <tr>
+                        <th className="py-2.5 px-4 font-semibold">Paradigm</th>
+                        <th className="py-2.5 px-4 font-semibold">Model</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Return ± 95% CI</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Orders / Ep</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Collisions</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Val Action MSE</th>
+                        <th className="py-2.5 px-4 font-semibold text-right">Train Time (s)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 font-mono-data">
+                      {[
+                        ...(payload.ml_dl_baselines.ml ?? []),
+                        ...(payload.ml_dl_baselines.supervised_dl ?? []),
+                        ...(payload.ml_dl_baselines.discrete_rl ?? []),
+                      ].map((row: any) => (
+                        <tr key={row.model} className="hover:bg-slate-50">
+                          <td className="py-2 px-4 font-sans text-slate-600">{row.category}</td>
+                          <td className="py-2 px-4 font-sans font-semibold text-slate-900">{row.model}</td>
+                          <td className="py-2 px-3 text-right font-bold text-slate-900">
+                            {Number(row.return_mean).toFixed(2)} ± {Number(row.return_ci95).toFixed(2)}
+                          </td>
+                          <td className="py-2 px-3 text-right">{Number(row.orders_mean).toFixed(2)}</td>
+                          <td className="py-2 px-3 text-right">{Number(row.collisions_mean).toFixed(1)}</td>
+                          <td className="py-2 px-3 text-right">
+                            {Number(row.val_action_mse) > 0 ? Number(row.val_action_mse).toFixed(4) : "—"}
+                          </td>
+                          <td className="py-2 px-4 text-right">{Number(row.train_time_sec).toFixed(1)}s</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
             {/* Generated Publication Figures Gallery */}
             <div className="space-y-3">
               <div className="flex items-center justify-between">
@@ -769,12 +840,12 @@ export default function AnalyticsPage() {
                     Publication-Ready Research Figures (300 DPI / Vector PDF)
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Generated cleanly via <code>scripts/generate_figures.py</code> from verified 500K CSV/JSON results.
+                    Generated via <code>scripts/generate_arch_diagrams.py</code> & <code>scripts/generate_figures.py</code> from verified CSV/JSON results.
                   </p>
                 </div>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {FIGURE_ITEMS.map((fig) => (
+                {FIGURE_ITEMS.filter((fig) => !fig.requiresMlDl || payload?.has_ml_dl_results).map((fig) => (
                   <div
                     key={fig.id}
                     className="bg-white border border-slate-200 rounded-lg overflow-hidden flex flex-col"
