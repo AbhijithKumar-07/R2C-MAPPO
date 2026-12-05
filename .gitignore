@@ -32,15 +32,12 @@ artifacts/research_suite/runs/**/checkpoints/*.pt
 artifacts/verify_r2c/
 artifacts/sanity_r2c_12k/
 
-# Keep all curated 500K / v3.1 / v3.2 / v4 / 250K-v2 Studio & Champion checkpoints tracked (~14 MB total)
-!artifacts/research_suite/v3_ablations/budget_500k/E10f_v31_t024/seed_42/checkpoints/final.pt
-!artifacts/research_suite/v3_ablations/budget_500k/E10f_v31_t024/seed_101/checkpoints/final.pt
-!artifacts/research_suite/v3_ablations/budget_500k/E10f_v31_t024/seed_202/checkpoints/final.pt
-!artifacts/research_suite/v3_ablations/budget_500k/E10g_v32_sparse/seed_42/checkpoints/final.pt
-!artifacts/research_suite/v3_ablations/budget_500k/E10g_v32_sparse/seed_101/checkpoints/final.pt
-!artifacts/research_suite/v3_ablations/budget_500k/E10g_v32_sparse/seed_202/checkpoints/final.pt
-!artifacts/research_suite/v3_ablations/E11c_v4_full/seed_42/checkpoints/final.pt
-!artifacts/research_suite/runs_500k/*/seed_42/checkpoints/final.pt
+# Keep all 3-seed 500K Final + Best-Val checkpoints, v4 final, and 250K-v2 reference tracked
+!artifacts/research_suite/v3_ablations/budget_500k/*/seed_*/checkpoints/final.pt
+!artifacts/research_suite/v3_ablations/budget_500k/*/seed_*/checkpoints/best_val.pt
+!artifacts/research_suite/v3_ablations/E11c_v4_full/seed_*/checkpoints/final.pt
+!artifacts/research_suite/runs_500k/*/seed_*/checkpoints/final.pt
+!artifacts/research_suite/runs_500k/*/seed_*/checkpoints/best_val.pt
 !artifacts/research_suite/runs_250k/r2c_mappo/seed_42/checkpoints/best_val.pt
 
 # Environment variables
