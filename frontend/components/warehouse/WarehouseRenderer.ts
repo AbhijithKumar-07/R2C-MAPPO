@@ -156,18 +156,10 @@ export class WarehouseRenderer {
     const panY = this.camera.panY || 0;
     const userZoom = this.camera.userZoom || 1.0;
 
-    if (this.camera.mode === "Agent-POV") {
-      this.camera.originX = width / 2;
-      this.camera.originY = height * 0.50;
-      this.camera.scale = Math.min(width, height) * 0.50;
-    } else if (this.camera.mode === "Isometric") {
+    if (this.camera.mode === "Isometric") {
       this.camera.originX = width / 2;
       this.camera.originY = height * 0.49;
       this.camera.scale = Math.min(width * 0.23, height * 0.40);
-    } else if (this.camera.mode === "Perspective") {
-      this.camera.originX = width / 2;
-      this.camera.originY = height * 0.52;
-      this.camera.scale = Math.min(width * 0.26, height * 0.44);
     } else {
       // Top-Down CAD mode
       this.camera.originX = width / 2;
@@ -231,125 +223,23 @@ export class WarehouseRenderer {
     const cam = this.camera;
     this.animTick++;
 
-    // ─────────────────────────────────────────────────────────────
-    // ENSURE DEMONSTRATION DATA IS ALWAYS ACTIVE & ROBUST (Never Blank)
-    // ─────────────────────────────────────────────────────────────
-    let activeAgents = agents && agents.length > 0 ? agents : [
-      {
-        id: "agent_0",
-        position: {
-          x: 0.42 + Math.sin(this.animTick * 0.018) * 0.14,
-          y: 0.42,
-        },
-        heading: Math.cos(this.animTick * 0.018) >= 0 ? 0 : Math.PI,
-        speed: 1.2,
-        assigned_target: 0,
-        cargo_loaded: Math.floor(this.animTick / 130) % 2 === 1,
-        battery: 88,
-        radius: 0.024,
-        communication: { sent: this.animTick % 60 < 20, bytes: 16, recipients: ["agent_1"] },
-      },
-      {
-        id: "agent_1",
-        position: {
-          x: 0.62,
-          y: 0.42 + Math.sin(this.animTick * 0.018 + 1.5) * 0.14,
-        },
-        heading: Math.cos(this.animTick * 0.018 + 1.5) >= 0 ? Math.PI / 2 : -Math.PI / 2,
-        speed: 1.1,
-        assigned_target: 3,
-        cargo_loaded: Math.floor(this.animTick / 150) % 2 === 1,
-        battery: 79,
-        radius: 0.024,
-        communication: { sent: this.animTick % 80 < 25, bytes: 16, recipients: ["agent_0"] },
-      },
-      {
-        id: "agent_2",
-        position: {
-          x: 0.42 + Math.cos(this.animTick * 0.018) * 0.14,
-          y: 0.62,
-        },
-        heading: -Math.sin(this.animTick * 0.018) >= 0 ? 0 : Math.PI,
-        speed: 1.0,
-        assigned_target: 2,
-        cargo_loaded: Math.floor(this.animTick / 110) % 2 === 1,
-        battery: 92,
-        radius: 0.024,
-        communication: { sent: false, bytes: 0, recipients: [] },
-      },
-      {
-        id: "agent_3",
-        position: {
-          x: 0.62,
-          y: 0.62 + Math.cos(this.animTick * 0.018 + 1.5) * 0.14,
-        },
-        heading: -Math.sin(this.animTick * 0.018 + 1.5) >= 0 ? Math.PI / 2 : -Math.PI / 2,
-        speed: 1.3,
-        assigned_target: 4,
-        cargo_loaded: Math.floor(this.animTick / 170) % 2 === 1,
-        battery: 84,
-        radius: 0.024,
-        communication: { sent: this.animTick % 90 < 20, bytes: 16, recipients: ["agent_2"] },
-      },
-    ] as AgentData[];
+    // Strictly render live backend entities (zero synthetic/dummy fallback fleets)
+    const activeAgents = agents ?? [];
+    const activeTargets = targets ?? [];
+    const activeObstacles = obstacles ?? [];
 
-    let activeTargets = targets && targets.length > 0 ? targets : [
-      { id: "target_0", position: { x: 0.22, y: 0.22 }, radius: 0.03, is_covered: false, required_agents: 1, occupying_agents: [] },
-      { id: "target_1", position: { x: 0.82, y: 0.22 }, radius: 0.03, is_covered: false, required_agents: 1, occupying_agents: [] },
-      { id: "target_2", position: { x: 0.22, y: 0.82 }, radius: 0.03, is_covered: false, required_agents: 1, occupying_agents: [] },
-      { id: "target_3", position: { x: 0.82, y: 0.82 }, radius: 0.03, is_covered: false, required_agents: 1, occupying_agents: [] },
-      { id: "target_4", position: { x: 0.82, y: 0.52 }, radius: 0.03, is_covered: false, required_agents: 1, occupying_agents: [] },
-      { id: "target_5", position: { x: 0.52, y: 0.82 }, radius: 0.03, is_covered: false, required_agents: 1, occupying_agents: [] },
-    ] as unknown as TargetData[];
-
-    let rawObstacles = obstacles && obstacles.length > 0 ? obstacles : [
-      {
-        id: "forklift_01",
-        position: {
-          x: 0.28 + 0.44 * (((this.animTick % 260) / 260) <= 0.5 ? ((this.animTick % 260) / 260) * 2 : (1 - (this.animTick % 260) / 260) * 2),
-          y: 0.52,
-        },
-        radius: 0.045,
-        type: "forklift",
-        name: "FL-01",
-        is_dynamic: true,
-      },
-      {
-        id: "pallet_stack_01",
-        position: { x: 0.74, y: 0.38 }, // Clear of all delivery and pickup bays
-        radius: 0.04,
-        type: "pallet_stack",
-        name: "PALLET STAGE 01",
-        is_dynamic: false,
-      },
-      {
-        id: "hazard_cone_01",
-        position: { x: 0.52, y: 0.26 },
-        radius: 0.025,
-        type: "hazard_cone",
-        name: "SAFETY CONE",
-        is_dynamic: false,
-      },
-      {
-        id: "dropped_box_01",
-        position: { x: 0.32, y: 0.42 },
-        radius: 0.025,
-        type: "dropped_box",
-        name: "DROPPED CARGO 01",
-        is_dynamic: false,
-      },
-      {
-        id: "dropped_box_02",
-        position: { x: 0.72, y: 0.62 },
-        radius: 0.025,
-        type: "dropped_box",
-        name: "DROPPED CARGO 02",
-        is_dynamic: false,
-      },
-    ] as unknown as ObstacleData[];
-
-    // Preserve true physics obstacle coordinates without teleport hacks
-    const activeObstacles = rawObstacles;
+    if (activeAgents.length === 0) {
+      ctx.save();
+      ctx.scale(this.dpr, this.dpr);
+      ctx.fillStyle = "#f1f5f9";
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "#475569";
+      ctx.font = "600 13px Inter, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("Awaiting live simulation frames from backend (/ws/simulation)...", w / 2, h / 2);
+      ctx.restore();
+      return;
+    }
 
     // Prune stale cached entities after reset/preset switches and smooth positions
     const activeAgentKeys = new Set(activeAgents.map((a) => a.id));
@@ -440,27 +330,14 @@ export class WarehouseRenderer {
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    // ─────────────────────────────────────────────────────────────
-    // CAMERA MODE 1: TRUE NVIDIA ISAAC SIM 3RD-PERSON CHASE CAMERA (Image 2)
-    // ─────────────────────────────────────────────────────────────
-    if (cam.mode === "Agent-POV") {
-      this.renderTrueAgentFrontCameraView(activeAgents, activeTargets, activeObstacles, options);
-      ctx.restore();
-      return;
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // CAMERA MODE 2: CLEAN 2D CAD ARCHITECTURAL BLUEPRINT (Top-Down)
-    // ─────────────────────────────────────────────────────────────
+    // CAMERA MODE 1: CLEAN 2D CAD ARCHITECTURAL BLUEPRINT (Top-Down)
     if (cam.mode === "Top-Down") {
       this.renderArchitecturalTopDown(activeAgents, activeTargets, activeObstacles, commLinks, options, racks, aisles, bounds);
       ctx.restore();
       return;
     }
 
-    // ─────────────────────────────────────────────────────────────
-    // CAMERA MODE 3 & 4: 2.5D ISOMETRIC FACILITY DIGITAL TWIN (Reference Image Recreated)
-    // ─────────────────────────────────────────────────────────────
+    // CAMERA MODE 2: 2.5D ISOMETRIC FACILITY DIGITAL TWIN
     // Crisp Industrial Architectural Studio Background (Exact Reference Image Style)
     const bgGrad = ctx.createLinearGradient(0, 0, w, h);
     bgGrad.addColorStop(0, "#eef2f6");
@@ -2702,25 +2579,12 @@ export class WarehouseRenderer {
     clientY: number,
     agents: AgentData[],
     onSelectRobot: (id: string) => void,
-    onSetCameraMode?: (mode: CameraMode) => void
+    _onSetCameraMode?: (mode: CameraMode) => void
   ) {
     const rect = this.canvas.getBoundingClientRect();
     const x = clientX - rect.left;
     const y = clientY - rect.top;
 
-    // In Agent-POV mode, check click on "← Return to Facility Overview" button
-    if (this.camera.mode === "Agent-POV") {
-      if (x >= 16 && x <= 220 && y >= this.height - 50 && y <= this.height - 10) {
-        if (onSetCameraMode) {
-          onSetCameraMode("Isometric");
-        } else {
-          this.setCameraMode("Isometric");
-        }
-        return;
-      }
-    }
-
-    // In Overview modes, select clicked agent
     for (const ag of agents) {
       const pos = this.smoothPositions[ag.id] || { x: ag.position.x, y: ag.position.y };
       const p = projectPoint({ x: pos.x, y: pos.y, z: 0 }, this.camera);

@@ -15,7 +15,7 @@ export interface ScreenPoint {
   depth: number;
 }
 
-export type CameraMode = "Isometric" | "Perspective" | "Top-Down" | "Agent-POV";
+export type CameraMode = "Isometric" | "Top-Down";
 
 export interface CameraConfig {
   mode: CameraMode;
@@ -26,10 +26,6 @@ export interface CameraConfig {
   panY?: number;
   userZoom?: number;
   rotation?: number; // radians
-  tilt?: number;     // for perspective mode
-  targetX?: number;  // for Agent-POV tracking
-  targetY?: number;  // for Agent-POV tracking
-  targetHeading?: number;
 }
 
 // 30 degree isometric angle
@@ -58,56 +54,7 @@ export function projectPoint(p: Point3D, cam: CameraConfig): ScreenPoint {
     };
   }
 
-  if (cam.mode === "Perspective") {
-    // High-angle 3D facility perspective with depth foreshortening
-    const normX = (p.x - 0.5) * 2.0;
-    const normY = (p.y - 0.5) * 2.0;
-    const fov = 2.8;
-    const depth = fov + normY * 0.75;
-    const depthFactor = fov / Math.max(0.8, depth);
-
-    return {
-      x: ox + (normX - normY * 0.35) * COS_ISO * effScale * depthFactor,
-      y: oy + (normX * 0.35 + normY) * SIN_ISO * effScale * depthFactor * 1.1 - z * effScale * depthFactor * 0.85,
-      depth: normY,
-    };
-  }
-
-  if (cam.mode === "Agent-POV") {
-    const tx = cam.targetX ?? 0.5;
-    const ty = cam.targetY ?? 0.5;
-    const heading = cam.targetHeading ?? 0;
-
-    // Translate relative to robot
-    const dx = p.x - tx;
-    const dy = p.y - ty;
-
-    // Rotate so robot's forward heading is UP
-    const angle = heading - Math.PI / 2;
-    const cosA = Math.cos(-angle);
-    const sinA = Math.sin(-angle);
-
-    const rotX = dx * cosA - dy * sinA;
-    const rotY = dx * sinA + dy * cosA;
-
-    // 3D perspective foreshortening from robot camera
-    const camHeight = 0.20;
-    const fov = 1.8;
-    const depthY = rotY + 0.35;
-    const depthFactor = depthY > 0.05 ? fov / (fov + depthY * 2.2) : 0.4;
-
-    const screenX = ox + rotX * effScale * depthFactor * 3.5;
-    const screenY = oy + (rotY * 2.2 - (z - camHeight) * 1.5) * effScale * depthFactor * 1.8;
-
-    return {
-      x: screenX,
-      y: screenY,
-      depth: rotY,
-    };
-  }
-
-  // Standard True 2.5D Isometric (Reference Image 1)
-  // Maps unit grid [0..1] x [0..1] to diamond isometric floor
+  // True 2.5D Isometric Facility Projection
   const normX = (p.x - 0.5) * 2.0; // [-1..1]
   const normY = (p.y - 0.5) * 2.0; // [-1..1]
 

@@ -294,6 +294,15 @@ export interface AlgorithmMeta {
   category: string;
   description: string;
   is_proposed: boolean;
+  is_legacy?: boolean;
   supports_communication: boolean;
+  benchmark_500k?: {
+    mean_return_12sc?: number;
+    default_ge_return?: number;
+    msgs_per_ep?: number;
+    pdr?: number | null;
+    bottleneck_n8_return?: number;
+    bn_n6_bw256_return?: number;
+  };
   default_params: Record<string, any>;
 }

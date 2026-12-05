@@ -31,13 +31,15 @@ async def lifespan(app: FastAPI):
     # Auto-initialize a live simulation session so clients connect to live streaming immediately
     try:
         sim_manager.start_session(
-            algorithm="comm_mappo",
+            algorithm="r2c_mappo_v3_1",
             num_agents=4,
-            num_targets=8,
-            num_obstacles=3,
+            num_targets=4,
+            num_obstacles=2,
             num_dynamic_obstacles=2,
+            layout_preset="medium",
+            channel_mode="gilbert_elliott",
             fps=20,
-            random_seed=42
+            random_seed=1001,
         )
     except Exception as e:
         print(f"[Lifespan] Default simulation init note: {e}")

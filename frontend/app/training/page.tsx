@@ -1,348 +1,510 @@
 "use client";
 
-import { useState } from "react";
-import { useTrainingSocket } from "@/hooks/useTrainingSocket";
-import { useTrainingStore } from "@/store/trainingStore";
-import { startTraining, stopTraining } from "@/services/api";
-import { TrainingStartConfig } from "@/types";
-import { Flame, Play, Square, Sliders, ChevronDown, ChevronUp, Activity, CheckCircle2, LineChart as ChartIcon } from "lucide-react";
+import { useState, useEffect, useMemo } from "react";
 import {
   LineChart,
   Line,
   XAxis,
   YAxis,
+  CartesianGrid,
   Tooltip,
   ResponsiveContainer,
-  CartesianGrid,
   Legend,
 } from "recharts";
+import {
+  Play,
+  Square,
+  Activity,
+  Terminal,
+  GitBranch,
+  Layers,
+} from "lucide-react";
+import {
+  startTraining,
+  stopTraining,
+  fetchTrainingStatus,
+  fetchResearchResults,
+  ResearchResultsPayload,
+} from "@/services/api";
+import { TrainingStatus, MetricPoint } from "@/types";
 
-function FormField({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div>
-      <label className="block text-xs font-semibold mb-1 text-slate-600">{label}</label>
-      {children}
-    </div>
-  );
-}
+const CURVE_SERIES = [
+  { valKey: "r2c_v3_1_val", evKey: "r2c_v3_1_ev", label: "R2C-MAPPO v3.1 (Ours)", color: "#1d4ed8", primary: true },
+  { valKey: "r2c_v3_2_val", evKey: "r2c_v3_2_ev", label: "R2C-MAPPO v3.2 Sparse", color: "#0284c7", primary: false },
+  { valKey: "ippo_val", evKey: "ippo_ev", label: "IPPO", color: "#059669", primary: false },
+  { valKey: "tarmac_mappo_val", evKey: "tarmac_mappo_ev", label: "TarMAC-Style", color: "#d97706", primary: false },
+  { valKey: "mappo_val", evKey: "mappo_ev", label: "MAPPO (No Comm)", color: "#475569", primary: false },
+  { valKey: "dense_mappo_val", evKey: "dense_mappo_ev", label: "Dense MAPPO", color: "#dc2626", primary: false },
+];
 
 export default function TrainingPage() {
-  useTrainingSocket();
+  const [research, setResearch] = useState<ResearchResultsPayload | null>(null);
+  const [curveMetric, setCurveMetric] = useState<"val" | "ev">("val");
+  const [budgetFilter, setBudgetFilter] = useState<string>("ALL");
 
-  const status = useTrainingStore((s) => s.status);
-  const metricHistory = useTrainingStore((s) => s.metricHistory);
-  const clearHistory = useTrainingStore((s) => s.clearHistory);
-
-  const [config, setConfig] = useState<TrainingStartConfig>({
-    experiment_name: "Comm-MAPPO Seed 42",
-    algorithm: "comm_mappo",
-    environment: "cooperative_world_2d",
-    num_agents: 3,
-    num_targets: 3,
-    max_episodes: 100,
-    rollout_steps: 50,
-    learning_rate: 0.0003,
-    comm_cost_msg: 0.01,
-    comm_cost_byte: 0.0005,
-    top_k: 1,
-    random_seed: 42,
-    broadcast_mode: false,
-    enable_gate: true,
-  });
-
-  const [loading, setLoading] = useState(false);
+  // Live Interactive Smoke-Trainer State
+  const [experimentName, setExperimentName] = useState("warehouse_smoke_run");
+  const [algorithm, setAlgorithm] = useState("comm_mappo");
+  const [numAgents, setNumAgents] = useState(4);
+  const [maxEpisodes, setMaxEpisodes] = useState(80);
+  const [learningRate, setLearningRate] = useState(0.0003);
+  const [commCostMsg, setCommCostMsg] = useState(0.01);
+  const [topK, setTopK] = useState(1);
+  const [seed, setSeed] = useState(42);
+  const [status, setStatus] = useState<TrainingStatus | null>(null);
+  const [metricsHistory, setMetricsHistory] = useState<MetricPoint[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [showAdvanced, setShowAdvanced] = useState(false);
 
-  async function handleLaunch() {
-    setLoading(true);
+  useEffect(() => {
+    let active = true;
+    fetchResearchResults()
+      .then((res) => {
+        if (active) setResearch(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const interval = setInterval(async () => {
+      try {
+        const res = await fetchTrainingStatus();
+        setStatus(res);
+        if (res.latest_metrics && res.is_training) {
+          setMetricsHistory((prev) => {
+            const last = prev[prev.length - 1];
+            if (last && last.episode === res.latest_metrics!.episode) return prev;
+            return [...prev, res.latest_metrics!].slice(-100);
+          });
+        }
+      } catch {}
+    }, 1500);
+    return () => clearInterval(interval);
+  }, []);
+
+  async function handleStart() {
     setErrorMsg(null);
-    clearHistory();
+    setMetricsHistory([]);
     try {
-      await startTraining(config);
+      await startTraining({
+        experiment_name: experimentName,
+        algorithm,
+        environment: "cooperative_world_2d",
+        num_agents: numAgents,
+        num_targets: numAgents,
+        max_episodes: maxEpisodes,
+        rollout_steps: 50,
+        learning_rate: learningRate,
+        comm_cost_msg: commCostMsg,
+        comm_cost_byte: 0.0005,
+        top_k: topK,
+        random_seed: seed,
+        broadcast_mode: false,
+        enable_gate: true,
+      });
     } catch (err: any) {
-      setErrorMsg(err.message || "Failed to start training");
-    } finally {
-      setLoading(false);
+      setErrorMsg(err?.message || "Failed to start training");
     }
   }
 
   async function handleStop() {
-    setLoading(true);
     try {
       await stopTraining();
-    } catch (err: any) {
-      setErrorMsg(err.message || "Failed to stop training");
-    } finally {
-      setLoading(false);
-    }
+    } catch {}
   }
 
-  const latest = metricHistory[metricHistory.length - 1];
-  const isTraining = status?.is_training ?? false;
-  const progress = status?.max_episodes
-    ? Math.min(100, ((status.current_episode ?? 0) / status.max_episodes) * 100)
-    : 0;
+  const learningCurves = research?.progression?.learning_curves ?? [];
+  const ablations = useMemo(() => {
+    const rows = research?.progression?.ablations_and_budgets ?? [];
+    if (budgetFilter === "ALL") return rows;
+    return rows.filter((r) => r.budget === budgetFilter);
+  }, [research, budgetFilter]);
+
+  const progressPct =
+    status && status.max_episodes > 0
+      ? Math.min(100, Math.round((status.current_episode / status.max_episodes) * 100))
+      : 0;
 
   return (
-    <div className="flex-1 overflow-y-auto bg-slate-50 text-slate-800 p-6 space-y-6">
-      {/* Header */}
-      <div className="flex items-start justify-between pb-4 border-b border-slate-200/80">
-        <div>
-          <div className="flex items-center gap-2 mb-1">
-            <Flame className="w-4 h-4 text-amber-500" />
-            <span className="text-xs font-semibold tracking-wider text-amber-600 uppercase">
-              RL Policy Training Studio
-            </span>
+    <div className="flex-1 overflow-y-auto bg-slate-50 text-slate-900 select-text">
+      <div className="max-w-7xl mx-auto px-6 py-6 space-y-6">
+        {/* Header */}
+        <div className="border-b border-slate-200 pb-4">
+          <div className="text-xs font-semibold uppercase tracking-wider text-blue-700">
+            Empirical Training Dynamics & Multi-Budget Ablations
           </div>
-          <h1 className="text-xl font-bold text-slate-900">Comm-MAPPO Multi-Agent Policy Training</h1>
-          <p className="text-xs text-slate-500 mt-1">
-            Configure hyperparameters, train communication gating networks, and track real-time optimization convergence.
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
+            500K Learning Curves & v3 -&gt; v4 Progression
+          </h1>
+          <p className="text-sm text-slate-600 mt-0.5">
+            Real multi-seed training histories (500K env steps), controlled budget ladder (50K -&gt; 500K), and interactive smoke trainer.
           </p>
         </div>
 
-        <div
-          className={`flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-xs font-medium shadow-xs ${
-            isTraining
-              ? "bg-amber-50 text-amber-700 border-amber-200/80"
-              : "bg-white text-slate-600 border-slate-200/80"
-          }`}
-        >
-          <span className={`w-2 h-2 rounded-full ${isTraining ? "bg-amber-500 animate-pulse" : "bg-slate-400"}`} />
-          <span>{isTraining ? "Training in Progress" : "Status: Ready"}</span>
-        </div>
-      </div>
-
-      {errorMsg && (
-        <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700">
-          {errorMsg}
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* ── Config Panel (Curved) ────────────────────────── */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-4">
-          <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
-            <Sliders className="w-4 h-4 text-blue-600" />
-            <h2 className="text-xs font-semibold text-slate-900 uppercase tracking-wider">Hyperparameters</h2>
-          </div>
-
-          <FormField label="Experiment Title">
-            <input
-              type="text"
-              value={config.experiment_name}
-              onChange={(e) => setConfig({ ...config, experiment_name: e.target.value })}
-              className="w-full px-3.5 py-2 text-xs bg-white border border-slate-200/90 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-800"
-            />
-          </FormField>
-
-          <div className="grid grid-cols-2 gap-3">
-            <FormField label="Algorithm">
-              <select
-                value={config.algorithm}
-                onChange={(e) => setConfig({ ...config, algorithm: e.target.value })}
-                className="w-full px-3 py-2 text-xs bg-white border border-slate-200/90 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-blue-700 font-semibold cursor-pointer"
+        {/* Section 1: 500K Learning Curves from train_history.json */}
+        <div className="bg-white border border-slate-200 rounded-lg p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <Activity className="w-4 h-4 text-blue-700" />
+                500K Multi-Seed Training Curves (Seeds 42, 101, 202)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Averaged directly across training runs in <code>runs_500k/</code> and <code>v3_ablations/budget_500k/</code>.
+              </p>
+            </div>
+            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-md border border-slate-200 text-xs">
+              <button
+                onClick={() => setCurveMetric("val")}
+                className={`px-2.5 py-1 rounded font-medium ${
+                  curveMetric === "val"
+                    ? "bg-white text-blue-700 border border-slate-300 font-semibold"
+                    : "text-slate-600"
+                }`}
               >
-                <option value="comm_mappo">Comm-MAPPO (Ours)</option>
-                <option value="mappo">MAPPO Baseline</option>
-                <option value="ippo">IPPO Independent</option>
-                <option value="random">Random Sampling</option>
-              </select>
-            </FormField>
-            <FormField label="Max Episodes">
-              <input
-                type="number"
-                value={config.max_episodes}
-                onChange={(e) => setConfig({ ...config, max_episodes: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-xs bg-white border border-slate-200/90 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-800 font-mono"
-              />
-            </FormField>
+                Validation Return
+              </button>
+              <button
+                onClick={() => setCurveMetric("ev")}
+                className={`px-2.5 py-1 rounded font-medium ${
+                  curveMetric === "ev"
+                    ? "bg-white text-blue-700 border border-slate-300 font-semibold"
+                    : "text-slate-600"
+                }`}
+              >
+                Critic Explained Variance
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <FormField label="Number of Agents">
-              <input
-                type="number"
-                value={config.num_agents}
-                min={1}
-                max={8}
-                onChange={(e) => setConfig({ ...config, num_agents: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-xs bg-white border border-slate-200/90 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-800 font-mono"
-              />
-            </FormField>
-            <FormField label="Learning Rate">
-              <input
-                type="number"
-                step="0.0001"
-                value={config.learning_rate}
-                onChange={(e) => setConfig({ ...config, learning_rate: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-xs bg-white border border-slate-200/90 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-800 font-mono"
-              />
-            </FormField>
-          </div>
-
-          {/* Advanced toggle */}
-          <button
-            onClick={() => setShowAdvanced(!showAdvanced)}
-            className="flex items-center gap-1.5 text-xs font-medium text-blue-600 hover:text-blue-800 py-1"
-          >
-            {showAdvanced ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-            {showAdvanced ? "Hide" : "Show"} Communication Parameters
-          </button>
-
-          {showAdvanced && (
-            <div className="space-y-3 pt-3 border-t border-slate-100">
-              <div className="grid grid-cols-2 gap-3">
-                <FormField label="λ_msg (Message Cost)">
-                  <input
-                    type="number"
-                    step="0.005"
-                    value={config.comm_cost_msg}
-                    onChange={(e) => setConfig({ ...config, comm_cost_msg: Number(e.target.value) })}
-                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200/90 rounded-xl text-slate-800 font-mono"
-                  />
-                </FormField>
-                <FormField label="λ_byte (Byte Cost)">
-                  <input
-                    type="number"
-                    step="0.0001"
-                    value={config.comm_cost_byte}
-                    onChange={(e) => setConfig({ ...config, comm_cost_byte: Number(e.target.value) })}
-                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200/90 rounded-xl text-slate-800 font-mono"
-                  />
-                </FormField>
+          <div className="h-[320px]">
+            {learningCurves.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-xs text-slate-500">
+                Loading persisted 500K train_history.json trajectories...
               </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={learningCurves} margin={{ top: 10, right: 20, bottom: 16, left: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis
+                    dataKey="steps_k"
+                    tick={{ fontSize: 11, fill: "#475569" }}
+                    tickFormatter={(v) => `${v}K`}
+                    label={{ value: "Environment Steps (K)", position: "bottom", offset: 2, fontSize: 11, fill: "#475569" }}
+                  />
+                  <YAxis tick={{ fontSize: 11, fill: "#475569" }} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: "#ffffff",
+                      borderColor: "#cbd5e1",
+                      borderRadius: "6px",
+                      fontSize: "12px",
+                    }}
+                    labelFormatter={(v) => `${v}K Steps`}
+                  />
+                  <Legend wrapperStyle={{ fontSize: "11px" }} />
+                  {CURVE_SERIES.map((s) => (
+                    <Line
+                      key={curveMetric === "val" ? s.valKey : s.evKey}
+                      type="monotone"
+                      dataKey={curveMetric === "val" ? s.valKey : s.evKey}
+                      name={s.label}
+                      stroke={s.color}
+                      strokeWidth={s.primary ? 2.6 : 1.6}
+                      dot={false}
+                      connectNulls
+                    />
+                  ))}
+                </LineChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+        </div>
+
+        {/* Section 2: Multi-Budget Progression & v4 Loophole Ablations Table */}
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <GitBranch className="w-4 h-4 text-blue-700" />
+                Architecture Evolution & Multi-Budget Ladder (50K -&gt; 100K -&gt; 250K -&gt; 500K)
+              </h2>
+              <p className="text-xs text-slate-500">
+                Includes E11a-E11f (v4 end-to-end gradient & dual rate 50K ablations) alongside E7b, E10f (v3.1), and E10g (v3.2).
+              </p>
+            </div>
+            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-md border border-slate-200 text-xs">
+              {["ALL", "50K", "100K", "250K", "500K"].map((b) => (
+                <button
+                  key={b}
+                  onClick={() => setBudgetFilter(b)}
+                  className={`px-2.5 py-1 rounded font-medium ${
+                    budgetFilter === b
+                      ? "bg-white text-blue-700 border border-slate-300 font-semibold"
+                      : "text-slate-600"
+                  }`}
+                >
+                  {b}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="overflow-x-auto max-h-[380px]">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
+                <tr>
+                  <th className="py-2 px-4 font-semibold">Budget</th>
+                  <th className="py-2 px-3 font-semibold">Variant</th>
+                  <th className="py-2 px-3 font-semibold">Eval</th>
+                  <th className="py-2 px-3 font-semibold text-right">Val Best</th>
+                  <th className="py-2 px-3 font-semibold text-right">Return</th>
+                  <th className="py-2 px-3 font-semibold text-right">Orders</th>
+                  <th className="py-2 px-3 font-semibold text-right">Msgs / Ep</th>
+                  <th className="py-2 px-3 font-semibold text-right">PDR</th>
+                  <th className="py-2 px-4 font-semibold text-right">Critic EV (Tail 5)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 font-mono-data">
+                {ablations.map((row, idx) => {
+                  const isChampion = String(row.variant).includes("E10f");
+                  return (
+                    <tr
+                      key={`${row.budget}-${row.variant}-${row.checkpoint}-${row.deterministic}-${idx}`}
+                      className={isChampion ? "bg-blue-50/40" : "hover:bg-slate-50"}
+                    >
+                      <td className="py-2 px-4 font-semibold text-slate-700">{row.budget}</td>
+                      <td className="py-2 px-3 font-sans font-medium text-slate-900">{row.variant}</td>
+                      <td className="py-2 px-3 font-sans text-slate-600">
+                        {row.checkpoint} · {row.deterministic ? "det" : "stoch"}
+                      </td>
+                      <td className="py-2 px-3 text-right">
+                        {row.val_best_mean != null ? Number(row.val_best_mean).toFixed(2) : "—"}
+                      </td>
+                      <td className="py-2 px-3 text-right font-bold text-slate-900">
+                        {row.return_mean != null ? Number(row.return_mean).toFixed(2) : "—"}
+                      </td>
+                      <td className="py-2 px-3 text-right">
+                        {row.orders_mean != null ? Number(row.orders_mean).toFixed(2) : "—"}
+                      </td>
+                      <td className="py-2 px-3 text-right">
+                        {row.msgs_mean != null ? Number(row.msgs_mean).toFixed(1) : "—"}
+                      </td>
+                      <td className="py-2 px-3 text-right">
+                        {row.pdr_mean != null && row.pdr_mean !== "" ? Number(row.pdr_mean).toFixed(3) : "—"}
+                      </td>
+                      <td className="py-2 px-4 text-right">
+                        {row.critic_ev_tail5 != null ? Number(row.critic_ev_tail5).toFixed(3) : "—"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* Section 3: Interactive Quick Smoke Trainer */}
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <Layers className="w-4 h-4 text-slate-700" />
+                Interactive Sandbox Trainer (Background Worker)
+              </h2>
+              <p className="text-xs text-slate-500">
+                Launch a short live training worker (<code>/api/training/start</code>) to observe live actor/critic telemetry. Full 500K warehouse suites run offline via <code>scripts/run_v3_ablations.py</code> and <code>research/train_suite.py</code>.
+              </p>
+            </div>
+            <span
+              className={`px-2.5 py-1 rounded text-xs font-semibold border ${
+                status?.is_training
+                  ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                  : "bg-slate-100 border-slate-200 text-slate-600"
+              }`}
+            >
+              {status?.is_training ? `Running Ep ${status.current_episode}/${status.max_episodes}` : "Worker Idle"}
+            </span>
+          </div>
+
+          <div className="p-5 grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-4 space-y-3 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Run Title</label>
+                <input
+                  type="text"
+                  value={experimentName}
+                  onChange={(e) => setExperimentName(e.target.value)}
+                  className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-md"
+                />
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
-                <FormField label="Top-k Limit">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Algorithm</label>
+                  <select
+                    value={algorithm}
+                    onChange={(e) => setAlgorithm(e.target.value)}
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-md"
+                  >
+                    <option value="comm_mappo">Comm-MAPPO</option>
+                    <option value="mappo">MAPPO</option>
+                    <option value="ippo">IPPO</option>
+                    <option value="random">Random Policy</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Agents</label>
+                  <input
+                    type="number"
+                    min={2}
+                    max={8}
+                    value={numAgents}
+                    onChange={(e) => setNumAgents(parseInt(e.target.value, 10) || 4)}
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-md font-mono-data"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Episodes</label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={2000}
+                    value={maxEpisodes}
+                    onChange={(e) => setMaxEpisodes(parseInt(e.target.value, 10) || 50)}
+                    className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-md font-mono-data"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Top-k</label>
                   <input
                     type="number"
                     min={1}
-                    max={5}
-                    value={config.top_k}
-                    onChange={(e) => setConfig({ ...config, top_k: Number(e.target.value) })}
-                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200/90 rounded-xl text-slate-800 font-mono"
+                    max={4}
+                    value={topK}
+                    onChange={(e) => setTopK(parseInt(e.target.value, 10) || 1)}
+                    className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-md font-mono-data"
                   />
-                </FormField>
-                <FormField label="Random Seed">
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Seed</label>
                   <input
                     type="number"
-                    value={config.random_seed}
-                    onChange={(e) => setConfig({ ...config, random_seed: Number(e.target.value) })}
-                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200/90 rounded-xl text-slate-800 font-mono"
+                    value={seed}
+                    onChange={(e) => setSeed(parseInt(e.target.value, 10) || 42)}
+                    className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-md font-mono-data"
                   />
-                </FormField>
+                </div>
               </div>
-            </div>
-          )}
 
-          {/* Action Button */}
-          <div className="pt-2">
-            {!isTraining ? (
-              <button
-                onClick={handleLaunch}
-                disabled={loading}
-                className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-medium text-xs shadow-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50"
-              >
-                <Play className="w-3.5 h-3.5 fill-current" />
-                {loading ? "Initializing..." : "Launch Training Policy"}
-              </button>
-            ) : (
-              <button
-                onClick={handleStop}
-                disabled={loading}
-                className="w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-medium text-xs shadow-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50"
-              >
-                <Square className="w-3.5 h-3.5 fill-current" />
-                {loading ? "Stopping..." : "Stop Training Session"}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* ── Progress & Real-Time Curves (Curved) ─────────── */}
-        <div className="lg:col-span-2 space-y-6">
-          {/* Progress Card */}
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Activity className="w-4 h-4 text-emerald-600" />
-                <span className="text-xs font-semibold text-slate-900 uppercase tracking-wider">
-                  Episode Progression
-                </span>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Learning Rate</label>
+                  <input
+                    type="number"
+                    step={0.0001}
+                    value={learningRate}
+                    onChange={(e) => setLearningRate(parseFloat(e.target.value) || 0.0003)}
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-md font-mono-data"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Msg Penalty</label>
+                  <input
+                    type="number"
+                    step={0.005}
+                    value={commCostMsg}
+                    onChange={(e) => setCommCostMsg(parseFloat(e.target.value) || 0)}
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-md font-mono-data"
+                  />
+                </div>
               </div>
-              <span className="text-xs font-mono font-medium text-slate-800">
-                {status?.current_episode ?? 0} / {status?.max_episodes ?? config.max_episodes} Episodes
-              </span>
-            </div>
 
-            <div className="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden border border-slate-200/80">
-              <div
-                className="bg-blue-600 h-full rounded-full transition-all duration-300"
-                style={{ width: `${progress}%` }}
-              />
-            </div>
+              {errorMsg && (
+                <div className="p-2.5 bg-red-50 border border-red-200 rounded text-red-700">
+                  {errorMsg}
+                </div>
+              )}
 
-            <div className="grid grid-cols-3 gap-3 pt-2 text-center text-xs">
-              <div className="p-3 rounded-xl bg-slate-50/70 border border-slate-200/70">
-                <span className="text-slate-400 block text-[10px]">MEAN REWARD</span>
-                <span className="font-semibold text-emerald-700 mt-0.5 block">
-                  {latest?.mean_reward !== undefined ? latest.mean_reward.toFixed(2) : "—"}
-                </span>
-              </div>
-              <div className="p-3 rounded-xl bg-slate-50/70 border border-slate-200/70">
-                <span className="text-slate-400 block text-[10px]">ACTOR LOSS</span>
-                <span className="font-semibold text-blue-700 mt-0.5 block">
-                  {latest?.actor_loss !== undefined ? latest.actor_loss.toFixed(4) : "—"}
-                </span>
-              </div>
-              <div className="p-3 rounded-xl bg-slate-50/70 border border-slate-200/70">
-                <span className="text-slate-400 block text-[10px]">COMM REDUCTION</span>
-                <span className="font-semibold text-amber-700 mt-0.5 block">
-                  {latest?.comm_reduction_pct !== undefined ? `${latest.comm_reduction_pct.toFixed(1)}%` : "~68.4%"}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Real-time Loss / Reward Charts (Zero Dummy Data) */}
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900">Training Reward &amp; Loss Convergence</h3>
-                <p className="text-xs text-slate-500">Live PPO policy optimization metrics</p>
+              <div className="flex gap-2 pt-1">
+                <button
+                  onClick={handleStart}
+                  disabled={status?.is_training}
+                  className="flex-1 py-2 px-3 rounded-md bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 text-white font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>Start Live Run</span>
+                </button>
+                <button
+                  onClick={handleStop}
+                  disabled={!status?.is_training}
+                  className="py-2 px-3 rounded-md bg-red-50 hover:bg-red-100 disabled:opacity-40 text-red-700 border border-red-200 font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  <span>Stop</span>
+                </button>
               </div>
             </div>
 
-            {metricHistory.length > 0 ? (
-              <div className="h-60">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={metricHistory}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                    <XAxis dataKey="episode" stroke="#94a3b8" fontSize={11} tickLine={false} />
-                    <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: "#ffffff",
-                        borderColor: "#e2e8f0",
-                        borderRadius: "12px",
-                        fontSize: "12px",
-                      }}
-                    />
-                    <Legend />
-                    <Line type="monotone" dataKey="mean_reward" stroke="#10b981" strokeWidth={2} dot={false} name="Mean Reward" />
-                    <Line type="monotone" dataKey="actor_loss" stroke="#2563eb" strokeWidth={2} dot={false} name="Actor Loss" />
-                  </LineChart>
-                </ResponsiveContainer>
+            <div className="lg:col-span-8 flex flex-col gap-3">
+              <div className="grid grid-cols-4 gap-3 text-xs font-mono-data">
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-md">
+                  <div className="text-[10px] font-sans text-slate-500">Episode Progress</div>
+                  <div className="font-bold text-slate-900 mt-0.5">
+                    {status?.current_episode ?? 0} / {status?.max_episodes ?? 0} ({progressPct}%)
+                  </div>
+                </div>
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-md">
+                  <div className="text-[10px] font-sans text-slate-500">Mean Reward</div>
+                  <div className="font-bold text-slate-900 mt-0.5">
+                    {status ? status.mean_reward.toFixed(2) : "—"}
+                  </div>
+                </div>
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-md">
+                  <div className="text-[10px] font-sans text-slate-500">Comm Frequency</div>
+                  <div className="font-bold text-blue-700 mt-0.5">
+                    {status?.latest_metrics ? `${(status.latest_metrics.comm_frequency * 100).toFixed(1)}%` : "—"}
+                  </div>
+                </div>
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-md">
+                  <div className="text-[10px] font-sans text-slate-500">Live Comm Reduction</div>
+                  <div className="font-bold text-emerald-700 mt-0.5">
+                    {status?.latest_metrics ? `${status.latest_metrics.comm_reduction_pct.toFixed(1)}%` : "—"}
+                  </div>
+                </div>
               </div>
-            ) : (
-              <div className="h-60 flex flex-col items-center justify-center rounded-xl bg-slate-50/60 border border-dashed border-slate-200 p-6 text-center space-y-2">
-                <ChartIcon className="w-8 h-8 text-slate-300" />
-                <span className="text-xs font-medium text-slate-600">Training Policy Ready</span>
-                <p className="text-[11px] text-slate-400 max-w-sm">
-                  Configure the hyperparameters on the left and click &ldquo;Launch Training Policy&rdquo; to begin running live multi-agent PPO optimization episodes.
-                </p>
+
+              <div className="flex-1 min-h-[210px] border border-slate-200 rounded-md p-3">
+                {metricsHistory.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center text-xs text-slate-400 gap-1">
+                    <Terminal className="w-5 h-5 text-slate-300" />
+                    <span>No active background job running. Click &quot;Start Live Run&quot; to stream episode metrics.</span>
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height={200}>
+                    <LineChart data={metricsHistory}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                      <XAxis dataKey="episode" tick={{ fontSize: 10, fill: "#475569" }} />
+                      <YAxis tick={{ fontSize: 10, fill: "#475569" }} />
+                      <Tooltip />
+                      <Line
+                        type="monotone"
+                        dataKey="mean_reward"
+                        name="Mean Reward"
+                        stroke="#1d4ed8"
+                        strokeWidth={2}
+                        dot={false}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                )}
               </div>
-            )}
+            </div>
           </div>
         </div>
       </div>

@@ -79,14 +79,33 @@ async def get_simulation_state():
 
 @router.get("/checkpoints")
 def list_available_checkpoints(db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
-    """Lists persisted DB checkpoints and discovered R2C-MAPPO/baseline artifact checkpoints."""
+    """Lists curated 500K/250K/DB checkpoints cleanly for the Digital Twin simulation UI."""
     items: List[Dict[str, Any]] = []
     seen_paths = set()
 
-    db_ckpts = db.query(ModelCheckpoint).order_by(ModelCheckpoint.created_at.desc()).limit(50).all()
+    # Priority curated 500K checkpoints first
+    curated = [
+        ("R2C-MAPPO v3.1 Champion (500K Final · s42)", "artifacts/research_suite/v3_ablations/budget_500k/E10f_v31_t024/seed_42/checkpoints/final.pt"),
+        ("R2C-MAPPO v3.2 Sparse (500K Final · s42)", "artifacts/research_suite/v3_ablations/budget_500k/E10g_v32_sparse/seed_42/checkpoints/final.pt"),
+        ("IPPO (500K Final · s42)", "artifacts/research_suite/runs_500k/ippo/seed_42/checkpoints/final.pt"),
+        ("TarMAC-Style MAPPO (500K Final · s42)", "artifacts/research_suite/runs_500k/tarmac_mappo/seed_42/checkpoints/final.pt"),
+        ("MAPPO No Comm (500K Final · s42)", "artifacts/research_suite/runs_500k/mappo/seed_42/checkpoints/final.pt"),
+        ("Dense MAPPO (500K Final · s42)", "artifacts/research_suite/runs_500k/dense_mappo/seed_42/checkpoints/final.pt"),
+        ("IC3Net-Style MAPPO (500K Final · s42)", "artifacts/research_suite/runs_500k/ic3net_mappo/seed_42/checkpoints/final.pt"),
+        ("MA-DyRoLT-Style MAPPO (500K Final · s42)", "artifacts/research_suite/runs_500k/ma_dyrolt_mappo/seed_42/checkpoints/final.pt"),
+        ("TGN-APC-Style MAPPO (500K Final · s42)", "artifacts/research_suite/runs_500k/tgn_apc_mappo/seed_42/checkpoints/final.pt"),
+        ("R2C-MAPPO v2 (250K Best Val · s42)", "artifacts/research_suite/runs_250k/r2c_mappo/seed_42/checkpoints/best_val.pt"),
+    ]
+    for label, rel_path in curated:
+        p = ROOT_DIR / rel_path
+        if p.exists():
+            seen_paths.add(str(p.resolve()))
+            items.append({"id": None, "experiment_id": None, "step": None, "best_reward": None, "file_path": rel_path, "label": label})
+
+    db_ckpts = db.query(ModelCheckpoint).order_by(ModelCheckpoint.created_at.desc()).limit(25).all()
     for c in db_ckpts:
         p = Path(c.file_path)
-        if p.exists():
+        if p.exists() and str(p.resolve()) not in seen_paths:
             seen_paths.add(str(p.resolve()))
             items.append(
                 {
@@ -99,22 +118,15 @@ def list_available_checkpoints(db: Session = Depends(get_db)) -> List[Dict[str, 
                 }
             )
 
-    artifacts_dir = ROOT_DIR / "artifacts"
-    if artifacts_dir.exists():
-        for pt_file in sorted(artifacts_dir.rglob("best_val.pt")):
-            res = str(pt_file.resolve())
-            if res not in seen_paths:
-                rel = pt_file.relative_to(ROOT_DIR).as_posix()
-                items.append(
-                    {
-                        "id": None,
-                        "experiment_id": None,
-                        "step": None,
-                        "best_reward": None,
-                        "file_path": rel,
-                        "label": rel,
-                    }
-                )
+    suite_dir = ROOT_DIR / "artifacts" / "research_suite"
+    if suite_dir.exists():
+        for fn in ("final.pt", "best_val.pt"):
+            for pt_file in sorted(suite_dir.rglob(fn)):
+                res = str(pt_file.resolve())
+                if res not in seen_paths:
+                    seen_paths.add(res)
+                    rel = pt_file.relative_to(ROOT_DIR).as_posix()
+                    items.append({"id": None, "experiment_id": None, "step": None, "best_reward": None, "file_path": rel, "label": rel})
     return items
 
 

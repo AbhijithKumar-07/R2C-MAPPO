@@ -125,8 +125,8 @@ R2C-MAPPO/
 │   │   ├── core/              # SimulationManager (.pt inference + state_dim guard + heuristic fallback), TrainingManager
 │   │   ├── api/               # FastAPI endpoints (/simulation, /training, /experiments, /algorithms)
 │   │   └── db/                # SQLAlchemy ORM models & SQLite persistence
-│   └── tests/                 # Automated pytest suite (79 tests passing)
-├── frontend/                  # Next.js 15 Digital Twin (/simulation, /analytics, /algorithms, /training)
+│   └── tests/                 # Automated pytest suite (80 tests passing)
+├── frontend/                  # Next.js 15 Digital Twin & 500K Analytics UI (/simulation, /analytics, /algorithms, /training)
 ├── scripts/
 │   ├── train.py               # Single-seed headless trainer & --resume-from
 │   ├── run_research_suite.py  # End-to-end baseline benchmark & SQLite sync
@@ -135,11 +135,13 @@ R2C-MAPPO/
 │   ├── evaluate_500k_complete.py   # Complete 9-model 500K benchmark & generalization evaluator
 │   ├── evaluate_bottleneck_stress.py # Bottleneck N=6 channel & occluded-sensing 500K stress evaluator
 │   ├── evaluate_campaign.py   # 250K/500K campaign comparison runner
+│   ├── generate_figures.py    # Publication-ready PNG (300 DPI) + PDF figure generator from 500K CSVs
 │   └── verify_trained_policy.py    # Checkpoint inference sanity verifier
 ├── artifacts/research_suite/
 │   ├── evaluation_250k/       # 250K baseline + v2 CSVs/JSONs
 │   ├── evaluation_500k_v3/    # Complete 500K comparisons (final & best_val), 16-cell gen, paired stats
 │   ├── evaluation_500k_bottleneck/ # Bottleneck N=6 stress & occluded-sensing 500K CSVs/stats
+│   ├── figures/               # Publication-ready 300 DPI PNG + vector PDF figures (Fig 1 - Fig 4)
 │   ├── v3_ablations/          # 50K E0-E11f, 100K/250K/500K progression CSVs & histories, stage1_validation/
 │   └── reports/               # Deep diagnosis, full v3 audit, and v4 loophole & ablation reports
 └── docs/                      # Architecture, research method, benchmark suite, protocol & reports
@@ -163,7 +165,10 @@ $env:OMP_NUM_THREADS="2"; $env:MKL_NUM_THREADS="2"
 # 3. Run complete 500K benchmark (all 7 baselines + R2C v3.1 & v3.2 + Heuristic-A*)
 .\.venv\Scripts\python.exe -u scripts/evaluate_500k_complete.py --checkpoint-kind final --output-dir artifacts/research_suite/evaluation_500k_v3
 
-# 4. Launch Backend FastAPI + Next.js 15 Digital Twin UI
+# 4. Generate publication-ready 300 DPI PNG + vector PDF figures
+.\.venv\Scripts\python.exe scripts/generate_figures.py
+
+# 5. Launch Backend FastAPI + Next.js 15 Digital Twin & Analytics UI
 .\.venv\Scripts\uvicorn.exe backend.app.main:app --host 0.0.0.0 --port 8000
 cd frontend; npm run build; npm run start -- -p 3000
 ```

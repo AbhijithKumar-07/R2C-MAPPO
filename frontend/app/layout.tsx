@@ -3,9 +3,9 @@ import "./globals.css";
 import { Navbar } from "@/components/navigation/Navbar";
 
 export const metadata: Metadata = {
-  title: "Robotics Simulation Studio | Comm-MAPPO Autonomous Warehouse Digital Twin",
+  title: "R2C-MAPPO Studio | Autonomous Warehouse Digital Twin & 500K MARL Analytics",
   description:
-    "Industrial Multi-Agent Robotic Simulation & Communication-Efficient Reinforcement Learning Studio",
+    "Communication-Efficient Multi-Agent Reinforcement Learning Digital Twin, 500K Empirical Benchmark Suite, and Telemetry Console",
 };
 
 export default function RootLayout({
@@ -15,7 +15,7 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en">
-      <body className="h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 flex flex-col font-sans select-none antialiased">
+      <body className="h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 flex flex-col font-sans antialiased">
         <Navbar />
         <main className="flex-1 overflow-hidden flex flex-col bg-slate-50">
           {children}

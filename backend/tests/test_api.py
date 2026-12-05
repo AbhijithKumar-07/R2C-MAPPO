@@ -234,4 +234,22 @@ def test_r2c_checkpoint_loading_and_research_results_api(client, tmp_path):
 
     res_research = client.get("/api/experiments/research-results")
     assert res_research.status_code == 200
-    assert "has_research_results" in res_research.json()
+    payload = res_research.json()
+    assert "has_research_results" in payload
+    assert payload["has_500k_results"] is True
+    assert payload["has_bottleneck_results"] is True
+    assert len(payload["suite_500k"]["summary_12sc"]) >= 9
+    assert payload["suite_500k"]["summary_12sc"][0]["algorithm"] == "r2c_mappo"
+    assert len(payload["bottleneck_n6"]["rows"]) >= 70
+    assert len(payload["progression"]["learning_curves"]) >= 5
+    assert len(payload["progression"]["ablations_and_budgets"]) >= 20
+
+    res_algs = client.get("/api/algorithms")
+    assert res_algs.status_code == 200
+    v31 = [a for a in res_algs.json() if a["id"] == "r2c_mappo_v3_1"]
+    assert len(v31) == 1 and v31[0]["benchmark_500k"]["mean_return_12sc"] == 53.51
+
+    res_fig = client.get("/api/experiments/figures/fig1_pareto_return_vs_messages.png")
+    assert res_fig.status_code == 200
+    assert "image/png" in res_fig.headers.get("content-type", "")
+

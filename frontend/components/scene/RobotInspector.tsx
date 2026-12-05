@@ -54,10 +54,19 @@ export function RobotInspector({
   const totalAgentColls =
     (agent?.collisions?.agents?.length ?? 0) + (agent?.collisions?.obstacles?.length ?? 0);
 
-  const fleetIds =
-    allAgents.length > 0
-      ? allAgents.map((a) => a.id)
-      : ["agent_0", "agent_1", "agent_2", "agent_3"];
+  const fleetIds = allAgents.map((a) => a.id);
+
+  if (fleetIds.length === 0 || !agent) {
+    return (
+      <aside className="w-full h-full bg-white flex flex-col items-center justify-center p-6 text-center text-slate-500">
+        <Radio className="w-7 h-7 text-slate-300 mb-2" />
+        <p className="text-xs font-semibold text-slate-700">Awaiting Telemetry</p>
+        <p className="text-[11px] text-slate-400 mt-1">
+          Start or connect to the backend simulation stream to inspect active AMR kinematics, tasks, and R2C-MAPPO link metrics.
+        </p>
+      </aside>
+    );
+  }
 
   return (
     <aside className="w-full h-full bg-white flex flex-col select-none text-slate-800 overflow-y-auto">
