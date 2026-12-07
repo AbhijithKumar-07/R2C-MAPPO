@@ -470,27 +470,18 @@ export default function SimulationPage() {
         <div className="flex-1 relative bg-[#f5f7fa] flex flex-col">
           {!latestFrame ? (
             <div className="w-full h-full flex items-center justify-center bg-[#f5f7fa]">
-              <div className="flex flex-col items-center gap-4">
-                <div className="relative w-20 h-20 flex items-center justify-center">
-                  {/* Concentric telemetry rings */}
-                  <span className="absolute inset-0 rounded-full border border-[#1d4ed8]/20 animate-ping" style={{ animationDuration: "2.2s" }} />
-                  <span className="absolute inset-2 rounded-full border border-[rgba(17,24,39,0.1)]" />
-                  {/* Sweeping Cobalt scanner arc */}
+              <div className="flex flex-col items-center gap-6">
+                <div className="relative w-16 h-16 flex items-center justify-center">
+                  <span className="absolute inset-0 rounded-full border border-[rgba(17,24,39,0.1)]" />
                   <span
                     className="absolute inset-1 rounded-full border-2 border-t-[#1d4ed8] border-r-[#06b6d4]/60 border-b-transparent border-l-transparent animate-spin"
-                    style={{ animationDuration: "1.1s" }}
+                    style={{ animationDuration: "1s" }}
                   />
-                  {/* Inner fleet node */}
-                  <span className="w-3 h-3 rounded-full bg-[#1d4ed8] shadow-[0_0_12px_rgba(29,78,216,0.45)]" />
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#1d4ed8]" />
                 </div>
-                <div className="flex flex-col items-center gap-1">
-                  <span className="text-[13px] font-medium text-[#111827]">
-                    Syncing fleet telemetry
-                  </span>
-                  <span className="text-[11px] font-mono-data text-[#6b7487]">
-                    20 Hz digital twin stream
-                  </span>
-                </div>
+                <span className="text-[12px] font-mono-data text-[#6b7487]">
+                  Loading simulation
+                </span>
               </div>
             </div>
           ) : (
