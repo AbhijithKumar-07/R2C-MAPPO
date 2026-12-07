@@ -549,6 +549,19 @@ export default function SimulationPage() {
               RF Links
             </button>
           </div>
+
+          {showRF && (
+            <div className="absolute bottom-4 left-4 h-7 px-3 rounded-[8px] bg-white/95 border border-[rgba(17,24,39,0.1)] flex items-center gap-3 text-[11px] text-[#4b5565] pointer-events-none">
+              <span className="flex items-center gap-1.5">
+                <span className="w-3 h-[2px] bg-[#1d4ed8] rounded-full" />
+                <span>Delivered TX</span>
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="text-[#dc2626] font-mono-data font-semibold leading-none">×</span>
+                <span>Dropped packet</span>
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="w-[320px] border-l border-[rgba(17,24,39,0.08)] bg-white flex flex-col shrink-0 overflow-hidden">
