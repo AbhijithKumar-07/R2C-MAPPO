@@ -297,7 +297,7 @@ export class WarehouseRenderer {
       }
 
       const activePkt = this.agentPacketState[ag.id];
-      const sincePktSec = Math.min(0.11, Math.max(0, (nowMs - activePkt.arrivalMs) / 1000));
+      const sincePktSec = Math.min(0.18, Math.max(0, (nowMs - activePkt.arrivalMs) / 1000));
       const tgtX = ag.position.x + activePkt.vx * sincePktSec;
       const tgtY = ag.position.y + activePkt.vy * sincePktSec;
 

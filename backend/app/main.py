@@ -46,7 +46,8 @@ async def lifespan(app: FastAPI):
     # Auto-initialize a live trained R2C-MAPPO v3.1 session on startup for immediate motion
     try:
         default_ckpt = "artifacts/research_suite/v3_ablations/budget_500k/E10f_v31_t024/seed_42/checkpoints/final.pt"
-        default_fps = int(os.getenv("SIM_FPS", "20"))
+        # 8 Hz on Render Free (0.1 vCPU) avoids Linux CFS quota freezes; 60 FPS client interpolation keeps motion fluid
+        default_fps = int(os.getenv("SIM_FPS", "8" if os.getenv("RENDER") else "20"))
         sim_manager.start_session(
             algorithm="r2c_mappo_v3_1",
             policy_mode="trained",
