@@ -15,7 +15,7 @@ export interface ScreenPoint {
   depth: number;
 }
 
-export type CameraMode = "Isometric" | "Top-Down";
+export type CameraMode = "Isometric" | "Top-Down" | "Follow-Cam";
 
 export interface CameraConfig {
   mode: CameraMode;
@@ -25,6 +25,8 @@ export interface CameraConfig {
   panX?: number;
   panY?: number;
   userZoom?: number;
+  targetX?: number;
+  targetY?: number;
   rotation?: number; // radians
 }
 
@@ -44,19 +46,21 @@ export function projectPoint(p: Point3D, cam: CameraConfig): ScreenPoint {
   const effScale = cam.scale * zoom;
   const ox = cam.originX + panX;
   const oy = cam.originY + panY;
+  const tx = cam.targetX ?? 0.5;
+  const ty = cam.targetY ?? 0.5;
 
   if (cam.mode === "Top-Down") {
     // 2D orthographic top-down architectural projection
     return {
-      x: ox + (p.x - 0.5) * effScale * 1.8,
-      y: oy + (p.y - 0.5) * effScale * 1.8,
+      x: ox + (p.x - tx) * effScale * 1.8,
+      y: oy + (p.y - ty) * effScale * 1.8,
       depth: p.y,
     };
   }
 
-  // True 2.5D Isometric Facility Projection
-  const normX = (p.x - 0.5) * 2.0; // [-1..1]
-  const normY = (p.y - 0.5) * 2.0; // [-1..1]
+  // True 2.5D Isometric Facility Projection (supports Follow-Cam anchor)
+  const normX = (p.x - tx) * 2.0;
+  const normY = (p.y - ty) * 2.0;
 
   const screenX = ox + (normX - normY) * COS_ISO * effScale;
   const screenY = oy + (normX + normY) * SIN_ISO * effScale * 0.9 - z * effScale * 0.8;

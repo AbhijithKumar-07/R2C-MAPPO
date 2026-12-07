@@ -28,10 +28,13 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 async def lifespan(app: FastAPI):
     """Initializes database tables and starts default simulation session on startup."""
     init_db()
-    # Auto-initialize a live simulation session so clients connect to live streaming immediately
+    # Auto-initialize a live trained R2C-MAPPO v3.1 session on startup for immediate motion
     try:
+        default_ckpt = "artifacts/research_suite/v3_ablations/budget_500k/E10f_v31_t024/seed_42/checkpoints/final.pt"
         sim_manager.start_session(
             algorithm="r2c_mappo_v3_1",
+            policy_mode="trained",
+            checkpoint_path=default_ckpt,
             num_agents=4,
             num_targets=4,
             num_obstacles=2,
@@ -82,6 +85,9 @@ def health_check():
 async def websocket_simulation(websocket: WebSocket):
     await ws_manager.connect(websocket, channel="simulation")
     try:
+        latest = sim_manager.get_latest_frame()
+        if latest is not None:
+            await websocket.send_json(latest)
         while True:
             # Keep connection open and accept any client control messages
             data = await websocket.receive_text()

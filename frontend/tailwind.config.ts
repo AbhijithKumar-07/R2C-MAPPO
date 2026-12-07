@@ -8,25 +8,26 @@ const config: Config = {
   theme: {
     extend: {
       fontFamily: {
-        sans: ["Inter", "-apple-system", "BlinkMacSystemFont", "sans-serif"],
-        mono: ["JetBrains Mono", "monospace"],
+        sans: ["var(--font-sans)", "-apple-system", "BlinkMacSystemFont", "sans-serif"],
+        mono: ["var(--font-mono)", "monospace"],
       },
       colors: {
-        studio: {
-          bg: "#101114",
-          panel: "#16171b",
-          header: "#131417",
-          card: "#1c1d22",
-          border: "#26282e",
-          "border-light": "#343740",
-          text: "#e2e8f0",
-          muted: "#64748b",
-          accent: "#22c55e",
-          cyan: "#06b6d4",
-          blue: "#3b82f6",
-          purple: "#a855f7",
-          orange: "#f97316",
+        ink: {
+          canvas: "#f5f7fa",
+          surface: "#ffffff",
+          raised: "#eceff4",
+          primary: "#111827",
+          secondary: "#4b5565",
+          muted: "#6b7487",
+          accent: "#1d4ed8",
+          "accent-hover": "#1e40af",
+          positive: "#16a34a",
+          negative: "#dc2626",
+          warning: "#d97706",
         },
+      },
+      transitionTimingFunction: {
+        unslop: "cubic-bezier(0.22, 1, 0.36, 1)",
       },
     },
   },

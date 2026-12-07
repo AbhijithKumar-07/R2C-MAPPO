@@ -1,28 +1,20 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { useSimulationSocket } from "@/hooks/useSimulationSocket";
 import { useSimulationStore } from "@/store/simulationStore";
 import {
   startSimulation,
   controlSimulation,
   fetchCheckpoints,
+  fetchSimulationState,
   loadSimulationCheckpoint,
 } from "@/services/api";
 import { RobotInspector } from "@/components/scene/RobotInspector";
 import { WarehouseCanvas } from "@/components/warehouse/WarehouseCanvas";
 import { CameraMode } from "@/components/warehouse/IsometricMath";
-import {
-  Play,
-  Pause,
-  RotateCcw,
-  StepForward,
-  Radio,
-  Box,
-  ShieldCheck,
-  Cpu,
-  Layers,
-} from "lucide-react";
+import { Play, Pause, RotateCcw, StepForward, LocateFixed } from "lucide-react";
+
+const EMPTY_VISIBILITY_STATE: Record<string, boolean> = {};
 
 type CheckpointItem = {
   id: number | null;
@@ -39,18 +31,18 @@ const CHANNEL_PRESETS: Array<{
   packet_drop_prob: number;
   delay_ms: number;
 }> = [
-  { value: "gilbert_elliott", label: "RF: Gilbert-Elliott Burst", packet_drop_prob: 0.05, delay_ms: 50 },
-  { value: "ideal", label: "RF: Ideal (Lossless)", packet_drop_prob: 0.0, delay_ms: 0 },
-  { value: "bernoulli", label: "RF: Bernoulli 30% Drop", packet_drop_prob: 0.3, delay_ms: 50 },
-  { value: "combined", label: "RF: Combined Stress (200ms)", packet_drop_prob: 0.15, delay_ms: 200 },
+  { value: "gilbert_elliott", label: "Channel: Gilbert-Elliott burst", packet_drop_prob: 0.05, delay_ms: 50 },
+  { value: "ideal", label: "Channel: Ideal lossless", packet_drop_prob: 0.0, delay_ms: 0 },
+  { value: "bernoulli", label: "Channel: Bernoulli 30% drop", packet_drop_prob: 0.3, delay_ms: 50 },
+  { value: "combined", label: "Channel: Combined stress (200 ms)", packet_drop_prob: 0.15, delay_ms: 200 },
 ];
 
 const SIMULATION_ALGORITHMS = [
-  { value: "r2c_mappo_v3_1", label: "R2C-MAPPO v3.1 (Champion · 500K)" },
+  { value: "r2c_mappo_v3_1", label: "R2C-MAPPO v3.1 (500K)" },
   { value: "r2c_mappo_v3_2", label: "R2C-MAPPO v3.2 Sparse (500K)" },
-  { value: "r2c_mappo_v4", label: "R2C-MAPPO v4 (50K Experimental)" },
-  { value: "r2c_mappo", label: "R2C-MAPPO v2 (250K Historical)" },
-  { value: "ippo", label: "IPPO (500K Baseline)" },
+  { value: "r2c_mappo_v4", label: "R2C-MAPPO v4 (50K)" },
+  { value: "r2c_mappo", label: "R2C-MAPPO v2 (250K)" },
+  { value: "ippo", label: "IPPO (500K)" },
   { value: "tarmac_mappo", label: "TarMAC-Style MAPPO (500K)" },
   { value: "mappo", label: "MAPPO No-Comm (500K)" },
   { value: "dense_mappo", label: "Dense MAPPO (500K)" },
@@ -75,8 +67,6 @@ function matchCheckpointForAlgorithm(list: CheckpointItem[], alg: string): Check
 }
 
 export default function SimulationPage() {
-  useSimulationSocket();
-
   const latestFrame = useSimulationStore((s) => s.latestFrame);
   const isConnected = useSimulationStore((s) => s.isConnected);
 
@@ -101,9 +91,43 @@ export default function SimulationPage() {
 
   useEffect(() => {
     let cancelled = false;
-    fetchCheckpoints().then((list) => {
+    Promise.all([
+      fetchCheckpoints(),
+      fetchSimulationState().catch(() => null),
+    ]).then(([list, simState]) => {
       if (cancelled) return;
       setCheckpoints(list);
+
+      if (simState && simState.is_running && simState.num_agents > 0) {
+        // Hydrate controls from the already-streaming live backend without interrupting fleet motion
+        if (simState.num_agents) setNumAgents(simState.num_agents);
+        if (simState.layout_preset) setLayoutPreset(simState.layout_preset);
+        if (simState.channel_mode) setChannelMode(simState.channel_mode);
+        if (simState.layout_seed) setLayoutSeed(simState.layout_seed);
+        setIsPlaying(!simState.is_paused);
+        const mode = simState.policy_mode === "trained" ? "trained" : "heuristic";
+        setPolicyMode(mode);
+        setCheckpointStatus(simState.checkpoint_status ?? "not_requested");
+        setActionSource(simState.action_source ?? "heuristic_astar_planner");
+        setFallbackActive(Boolean(simState.fallback_active));
+        setPolicyStatusError(simState.inference_error ?? null);
+
+        if (simState.checkpoint_path) {
+          const matchedCkpt = list.find(
+            (c) =>
+              simState.checkpoint_path!.endsWith(c.file_path) ||
+              c.file_path.endsWith(simState.checkpoint_path!)
+          );
+          if (matchedCkpt) {
+            setSelectedCkpt(matchedCkpt.file_path);
+          }
+        } else {
+          const preferred = matchCheckpointForAlgorithm(list, "r2c_mappo_v3_1") ?? list[0];
+          if (preferred) setSelectedCkpt(preferred.file_path);
+        }
+        return;
+      }
+
       const preferred = matchCheckpointForAlgorithm(list, "r2c_mappo_v3_1") ?? list[0];
       if (preferred) {
         setSelectedCkpt(preferred.file_path);
@@ -121,6 +145,14 @@ export default function SimulationPage() {
       cancelled = true;
     };
   }, []);
+
+  // Keep selected robot valid whenever fleet count changes (e.g., 8 AMRs -> 2 AMRs)
+  useEffect(() => {
+    const agents = latestFrame?.agents;
+    if (agents && agents.length > 0 && !agents.some((a) => a.id === selectedRobotId)) {
+      setSelectedRobotId(agents[0].id);
+    }
+  }, [latestFrame?.agents, selectedRobotId]);
 
   async function togglePlay() {
     const nextState = !isPlaying;
@@ -221,31 +253,32 @@ export default function SimulationPage() {
       ? `${(latestFrame.channel_stats.packet_delivery_ratio * 100).toFixed(1)}%`
       : "—";
   const meanAoiMs = latestFrame?.channel_stats?.mean_aoi_ms ?? 0;
+  const totalCollisions = latestFrame?.stats?.total_collisions ?? 0;
 
   return (
-    <div className="flex-1 flex flex-col overflow-hidden bg-slate-50 select-none">
-      {/* Industrial Control Toolbar */}
-      <div className="px-4 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-slate-800 z-10 flex-shrink-0">
+    <div className="flex-1 flex flex-col overflow-hidden bg-[#f5f7fa] select-none">
+      {/* Quiet Instrumentation Control Strip */}
+      <div className="px-4 py-2 bg-white border-b border-[rgba(17,24,39,0.08)] flex flex-wrap items-center justify-between gap-2 z-10 shrink-0">
         <div className="flex flex-wrap items-center gap-2">
-          {/* Transport Controls */}
-          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-md border border-slate-200">
+          {/* Transport */}
+          <div className="flex items-center gap-1 bg-[#eceff4] p-1 rounded-[8px] border border-[rgba(17,24,39,0.08)]">
             <button
               onClick={togglePlay}
-              className={`px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1.5 transition-colors ${
-                isPlaying
-                  ? "bg-amber-600 hover:bg-amber-700 text-white"
-                  : "bg-emerald-600 hover:bg-emerald-700 text-white"
-              }`}
+              className="h-7 px-3 rounded-[6px] text-[12px] font-medium flex items-center gap-1.5 bg-[#111827] hover:bg-[#1f2937] text-white transition-colors duration-150"
             >
-              {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+              {isPlaying ? (
+                <Pause className="w-3.5 h-3.5" strokeWidth={1.5} />
+              ) : (
+                <Play className="w-3.5 h-3.5" strokeWidth={1.5} />
+              )}
               <span>{isPlaying ? "Pause" : "Run"}</span>
             </button>
             <button
               onClick={handleStep}
-              className="p-1.5 rounded bg-white border border-slate-200 hover:bg-slate-50 text-slate-700"
-              title="Step Forward (+1)"
+              className="w-7 h-7 rounded-[6px] bg-white border border-[rgba(17,24,39,0.1)] hover:bg-[#f5f7fa] text-[#111827] flex items-center justify-center transition-colors duration-150"
+              title="Step forward"
             >
-              <StepForward className="w-3.5 h-3.5" />
+              <StepForward className="w-3.5 h-3.5" strokeWidth={1.5} />
             </button>
             <button
               onClick={() => {
@@ -253,23 +286,23 @@ export default function SimulationPage() {
                 setLayoutSeed(nextSeed);
                 handleReset({ seed: nextSeed });
               }}
-              className="p-1.5 rounded bg-white border border-slate-200 hover:bg-slate-50 text-slate-700"
-              title="Reset / Next Procedural Seed"
+              className="w-7 h-7 rounded-[6px] bg-white border border-[rgba(17,24,39,0.1)] hover:bg-[#f5f7fa] text-[#111827] flex items-center justify-center transition-colors duration-150"
+              title="Next procedural layout seed"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.5} />
             </button>
           </div>
 
           {/* Playback Speed */}
-          <div className="flex items-center gap-0.5 bg-slate-100 p-1 rounded-md border border-slate-200">
+          <div className="flex items-center gap-0.5 bg-[#eceff4] p-1 rounded-[8px] border border-[rgba(17,24,39,0.08)]">
             {[0.5, 1.0, 2.0, 4.0].map((s) => (
               <button
                 key={s}
                 onClick={() => handleSpeedChange(s)}
-                className={`px-2 py-0.5 rounded text-[11px] font-mono-data font-medium ${
+                className={`h-7 px-2 rounded-[6px] text-[12px] font-mono-data transition-colors duration-150 ${
                   speed === s
-                    ? "bg-white text-blue-700 font-semibold border border-slate-300"
-                    : "text-slate-600 hover:text-slate-900"
+                    ? "bg-white text-[#111827] font-medium border border-[rgba(17,24,39,0.12)]"
+                    : "text-[#6b7487] hover:text-[#111827]"
                 }`}
               >
                 {s}x
@@ -277,7 +310,6 @@ export default function SimulationPage() {
             ))}
           </div>
 
-          {/* Policy Mode */}
           <select
             value={policyMode}
             onChange={(e) => {
@@ -285,13 +317,12 @@ export default function SimulationPage() {
               setPolicyMode(mode);
               handleReset({ mode });
             }}
-            className="bg-white border border-slate-300 text-slate-800 text-xs font-medium rounded-md px-2.5 py-1.5"
+            className="ctrl-select"
           >
-            <option value="trained">Policy: Trained Checkpoint</option>
-            <option value="heuristic">Policy: Heuristic-A* Planner</option>
+            <option value="trained">Policy: Trained checkpoint</option>
+            <option value="heuristic">Policy: Heuristic-A* planner</option>
           </select>
 
-          {/* Algorithm */}
           <select
             value={algorithm}
             onChange={(e) => {
@@ -306,7 +337,7 @@ export default function SimulationPage() {
               }
               handleReset({ alg: nextAlg, ckpt: nextCkpt, mode: nextMode });
             }}
-            className="bg-white border border-slate-300 text-slate-800 text-xs font-medium rounded-md px-2.5 py-1.5"
+            className="ctrl-select"
           >
             {SIMULATION_ALGORITHMS.map((alg) => (
               <option key={alg.value} value={alg.value}>
@@ -315,14 +346,13 @@ export default function SimulationPage() {
             ))}
           </select>
 
-          {/* Facility Layout */}
           <select
             value={layoutPreset}
             onChange={(e) => {
               setLayoutPreset(e.target.value);
               handleReset({ preset: e.target.value });
             }}
-            className="bg-white border border-slate-300 text-slate-800 text-xs font-medium rounded-md px-2.5 py-1.5"
+            className="ctrl-select"
           >
             <option value="small">Layout: Small</option>
             <option value="medium">Layout: Medium</option>
@@ -330,14 +360,13 @@ export default function SimulationPage() {
             <option value="bottleneck">Layout: Bottleneck</option>
           </select>
 
-          {/* Channel Regime */}
           <select
             value={channelMode}
             onChange={(e) => {
               setChannelMode(e.target.value);
               handleReset({ channel: e.target.value });
             }}
-            className="bg-white border border-slate-300 text-slate-800 text-xs font-medium rounded-md px-2.5 py-1.5"
+            className="ctrl-select"
           >
             {CHANNEL_PRESETS.map((c) => (
               <option key={c.value} value={c.value}>
@@ -346,7 +375,6 @@ export default function SimulationPage() {
             ))}
           </select>
 
-          {/* Fleet Size */}
           <select
             value={numAgents}
             onChange={(e) => {
@@ -354,22 +382,22 @@ export default function SimulationPage() {
               setNumAgents(n);
               handleReset({ agents: n });
             }}
-            className="bg-white border border-slate-300 text-slate-800 text-xs font-medium rounded-md px-2.5 py-1.5"
+            className="ctrl-select"
+            aria-label="Number of AMRs"
           >
             {[2, 4, 6, 8].map((n) => (
               <option key={n} value={n}>
-                {n} AMRs
+                AMRs: {n}
               </option>
             ))}
           </select>
 
-          {/* Checkpoint Selector */}
           {checkpoints.length > 0 && (
             <select
               value={selectedCkpt}
               onChange={(e) => handleLoadCkpt(e.target.value)}
-              className="bg-white border border-blue-300 text-blue-800 text-xs font-medium rounded-md px-2.5 py-1.5 max-w-[230px]"
-              title="Select Trained Checkpoint (.pt)"
+              className="ctrl-select max-w-[220px]"
+              title="Trained checkpoint file"
             >
               {checkpoints.map((c) => (
                 <option key={c.file_path} value={c.file_path}>
@@ -380,75 +408,66 @@ export default function SimulationPage() {
           )}
         </div>
 
-        {/* Right: Structured Live Telemetry Readout */}
-        <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono-data">
-          <div
-            className={`px-2.5 py-1 rounded-md border flex items-center gap-1.5 font-sans font-medium ${
-              activePolicyMode === "trained"
-                ? "bg-blue-50 border-blue-200 text-blue-800"
-                : activeFallback
-                ? "bg-red-50 border-red-200 text-red-800"
-                : "bg-amber-50 border-amber-200 text-amber-800"
-            }`}
-            title={`Action source: ${activeActionSource} | Checkpoint: ${activeCkptStatus}`}
-          >
-            <Cpu className="w-3.5 h-3.5" />
-            <span>
-              {activePolicyMode === "trained"
-                ? `Neural (${latestFrame?.algorithm ?? algorithm})`
-                : activeFallback
-                ? "Heuristic Fallback"
-                : "Heuristic-A*"}
-            </span>
-          </div>
-
-          <div className="px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-slate-700">
-            Seed #{latestFrame?.layout_seed ?? layoutSeed} · Step {latestFrame?.step ?? 0}
-          </div>
-
-          <div className="px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 flex items-center gap-1 text-emerald-800">
-            <Box className="w-3.5 h-3.5 text-emerald-600" />
-            <strong>{latestFrame?.stats?.completed_orders ?? 0}</strong> Orders
-          </div>
-
-          <div className="px-2.5 py-1 rounded-md bg-blue-50 border border-blue-200 flex items-center gap-1 text-blue-800">
-            <Radio className="w-3.5 h-3.5 text-blue-600" />
-            <span>
-              {latestFrame?.stats?.total_messages ?? 0} Msgs · PDR {pdrPct} · AoI {meanAoiMs.toFixed(0)}ms
-            </span>
-          </div>
-
-          <div
-            className={`px-2.5 py-1 rounded-md border flex items-center gap-1 ${
-              (latestFrame?.stats?.total_collisions ?? 0) > 0
-                ? "bg-red-50 border-red-200 text-red-800"
-                : "bg-emerald-50 border-emerald-200 text-emerald-800"
-            }`}
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <strong>{latestFrame?.stats?.total_collisions ?? 0}</strong> Collisions
-          </div>
+        {/* Quiet Tabular Telemetry Strip */}
+        <div
+          className="flex flex-wrap items-center gap-3 text-[12px] font-mono-data text-[#4b5565] bg-[#f5f7fa] border border-[rgba(17,24,39,0.08)] rounded-[8px] px-3 h-8"
+          title={`Source: ${activeActionSource} | Checkpoint: ${activeCkptStatus}`}
+        >
+          <span className="flex items-center gap-1.5 font-sans font-medium text-[#111827]">
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                activePolicyMode === "trained"
+                  ? "bg-[#1d4ed8]"
+                  : activeFallback
+                  ? "bg-[#dc2626]"
+                  : "bg-[#d97706]"
+              }`}
+            />
+            {activePolicyMode === "trained"
+              ? latestFrame?.algorithm ?? algorithm
+              : activeFallback
+              ? "Fallback A*"
+              : "Heuristic-A*"}
+          </span>
+          <span className="text-[rgba(17,24,39,0.2)]">|</span>
+          <span>Seed {latestFrame?.layout_seed ?? layoutSeed}</span>
+          <span>Step {latestFrame?.step ?? 0}</span>
+          <span>
+            <strong className="font-medium text-[#111827]">
+              {latestFrame?.stats?.completed_orders ?? 0}
+            </strong>{" "}
+            ord
+          </span>
+          <span>
+            <strong className="font-medium text-[#1d4ed8]">
+              {latestFrame?.stats?.total_messages ?? 0}
+            </strong>{" "}
+            msgs · {pdrPct} · {meanAoiMs.toFixed(0)}ms
+          </span>
+          <span className={totalCollisions > 0 ? "text-[#dc2626]" : "text-[#16a34a]"}>
+            {totalCollisions} coll
+          </span>
         </div>
       </div>
 
       {activeError && (
-        <div className="px-4 py-1.5 bg-red-50 border-b border-red-200 text-red-800 text-xs flex items-center justify-between">
+        <div className="px-4 py-2 bg-white border-b border-[#dc2626]/20 text-[#dc2626] text-[12px] flex items-center justify-between">
           <span>
-            <strong>Policy Status ({activeCkptStatus}):</strong> {activeError} — Running via{" "}
-            <code>{activeActionSource}</code>.
+            Policy status ({activeCkptStatus}): {activeError} — running via{" "}
+            <span className="font-mono-data">{activeActionSource}</span>
           </span>
           <button
             onClick={() => setPolicyStatusError(null)}
-            className="text-red-700 hover:underline font-medium"
+            className="text-[#111827] hover:underline font-medium"
           >
             Dismiss
           </button>
         </div>
       )}
 
-      {/* Main Viewport + Inspector */}
+      {/* Main Viewport + Precision Right Inspector */}
       <div className="flex-1 flex overflow-hidden relative">
-        <div className="flex-1 relative bg-slate-100 flex flex-col">
+        <div className="flex-1 relative bg-[#f5f7fa] flex flex-col">
           <WarehouseCanvas
             agents={latestFrame?.agents ?? []}
             targets={latestFrame?.targets ?? []}
@@ -463,66 +482,69 @@ export default function SimulationPage() {
             showRF={showRF}
             showWaypoints={true}
             showBounds={true}
-            visibilityState={{}}
+            visibilityState={EMPTY_VISIBILITY_STATE}
             selectedRobotId={selectedRobotId}
             onSelectRobot={setSelectedRobotId}
           />
 
-          {/* Essential View Modes (Isometric / Top-Down) + Sensor/RF Overlays */}
-          <div className="absolute top-3 left-3 flex items-center gap-1.5 bg-white/95 border border-slate-200 rounded-lg p-1 shadow-sm text-[11px]">
-            <span className="px-1.5 text-slate-400 flex items-center gap-1 font-medium">
-              <Layers className="w-3 h-3" />
-              View
-            </span>
-            {(["Isometric", "Top-Down"] as CameraMode[]).map((m) => (
+          {/* Compact Canvas View Switcher */}
+          <div className="absolute top-4 left-4 flex items-center gap-1 bg-white border border-[rgba(17,24,39,0.12)] rounded-[10px] p-1 shadow-sm text-[12px]">
+            {(["Isometric", "Top-Down", "Follow-Cam"] as CameraMode[]).map((m) => (
               <button
                 key={m}
                 onClick={() => setViewMode(m)}
-                className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                className={`h-7 px-2.5 rounded-[6px] font-medium inline-flex items-center gap-1.5 transition-colors duration-150 ${
                   viewMode === m
-                    ? "bg-blue-700 text-white"
-                    : "text-slate-600 hover:bg-slate-100"
+                    ? "bg-[#111827] text-white"
+                    : "text-[#4b5565] hover:bg-[#eceff4] hover:text-[#111827]"
                 }`}
               >
-                {m === "Isometric" ? "2.5D Isometric" : "2D CAD Top-Down"}
+                {m === "Follow-Cam" && <LocateFixed className="w-3.5 h-3.5" strokeWidth={1.5} />}
+                <span>
+                  {m === "Isometric"
+                    ? "2.5D Isometric"
+                    : m === "Top-Down"
+                    ? "2D CAD"
+                    : `Follow Cam (AMR-${String((parseInt(selectedRobotId.replace("agent_", ""), 10) || 0) + 1).padStart(2, "0")})`}
+                </span>
               </button>
             ))}
-            <div className="w-px h-4 bg-slate-200 mx-0.5" />
+            <div className="w-px h-4 bg-[rgba(17,24,39,0.1)] mx-0.5" />
             <button
               onClick={() => setShowRays((v) => !v)}
-              className={`px-2.5 py-1 rounded-md font-medium border ${
+              className={`h-7 px-2.5 rounded-[6px] font-medium transition-colors duration-150 ${
                 showRays
-                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                  : "text-slate-500 border-slate-200 bg-white"
+                  ? "bg-[#eceff4] text-[#111827] border border-[rgba(17,24,39,0.12)]"
+                  : "text-[#6b7487] hover:text-[#111827]"
               }`}
             >
               LiDAR
             </button>
             <button
               onClick={() => setShowRF((v) => !v)}
-              className={`px-2.5 py-1 rounded-md font-medium border ${
+              className={`h-7 px-2.5 rounded-[6px] font-medium transition-colors duration-150 ${
                 showRF
-                  ? "bg-blue-50 text-blue-700 border-blue-200"
-                  : "text-slate-500 border-slate-200 bg-white"
+                  ? "bg-[#eceff4] text-[#1d4ed8] border border-[rgba(17,24,39,0.12)]"
+                  : "text-[#6b7487] hover:text-[#111827]"
               }`}
             >
               RF Links
             </button>
           </div>
 
-          <div className="absolute bottom-3 left-3 px-2.5 py-1 rounded-md bg-white/95 border border-slate-200 flex items-center gap-2 text-xs text-slate-700 shadow-sm pointer-events-none">
+          <div className="absolute bottom-4 left-4 h-7 px-2.5 rounded-[8px] bg-white/95 border border-[rgba(17,24,39,0.1)] flex items-center gap-2 text-[12px] text-[#4b5565] pointer-events-none">
             <span
-              className={`w-2 h-2 rounded-full ${
-                isConnected ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
+              className={`w-1.5 h-1.5 rounded-full ${
+                isConnected ? "bg-[#16a34a]" : "bg-[#d97706]"
               }`}
             />
-            <span className="font-medium text-slate-800">
-              {isConnected ? "Live 20 Hz Telemetry (/ws/simulation)" : "Connecting to telemetry..."}
+            <span className="font-mono-data">
+              {isConnected ? "Live 20 Hz" : "Connecting"}
             </span>
           </div>
         </div>
 
-        <div className="w-[340px] border-l border-slate-200 bg-white flex flex-col flex-shrink-0 overflow-hidden">
+        <div className="w-[320px] border-l border-[rgba(17,24,39,0.08)] bg-white flex flex-col shrink-0 overflow-hidden">
           <RobotInspector
             selectedRobotId={selectedRobotId}
             onSelectRobot={setSelectedRobotId}

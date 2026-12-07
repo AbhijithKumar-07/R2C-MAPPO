@@ -1,23 +1,20 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
-  --bg-main: #f8fafc;
-  --bg-card: #ffffff;
-  --bg-card-hover: #f1f5f9;
-  --border-subtle: #e2e8f0;
-  --border-strong: #cbd5e1;
-  --text-main: #0f172a;
-  --text-muted: #64748b;
-  --text-dim: #94a3b8;
-  --accent-blue: #2563eb;
-  --accent-cyan: #0284c7;
-  --accent-emerald: #10b981;
-  --accent-amber: #d97706;
-  --accent-rose: #e11d48;
+  --bg-canvas: #f5f7fa;
+  --bg-surface: #ffffff;
+  --bg-raised: #eceff4;
+  --border-hairline: rgba(17, 24, 39, 0.08);
+  --border-strong: rgba(17, 24, 39, 0.16);
+  --text-primary: #111827;
+  --text-secondary: #4b5565;
+  --text-muted: #6b7487;
+  --accent: #1d4ed8;
+  --positive: #16a34a;
+  --negative: #dc2626;
+  --ease-unslop: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 * {
@@ -25,47 +22,62 @@
 }
 
 body {
-  background-color: var(--bg-main);
-  color: var(--text-main);
-  font-family: 'Inter', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans), -apple-system, BlinkMacSystemFont, sans-serif;
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Clean light custom scrollbars */
+.tabular-nums,
+.font-mono-data {
+  font-family: var(--font-mono), monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Precision hairline utilities (Ink Light ramp) */
+.surface-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.04);
+}
+
+.surface-raised {
+  background-color: var(--bg-raised);
+  border: 1px solid var(--border-hairline);
+  border-radius: 8px;
+}
+
+/* Quiet scrollbars */
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #f8fafc;
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
-  border-radius: 4px;
+  background: rgba(17, 24, 39, 0.16);
+  border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: rgba(17, 24, 39, 0.28);
 }
 
-/* Clean UI Buttons */
-.studio-btn {
-  @apply px-2.5 py-1 rounded-md text-[11px] font-medium transition-all duration-150 flex items-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 hover:text-slate-900 border border-slate-200 shadow-sm active:scale-[0.98];
-}
-.studio-btn-active {
-  @apply bg-blue-50 text-blue-700 border-blue-400 font-semibold shadow-sm;
-}
-.studio-btn-primary {
-  @apply px-3 py-1.5 rounded-md text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-all shadow-sm flex items-center gap-1.5 active:scale-[0.98];
+/* Interactive controls */
+.ctrl-btn {
+  @apply h-8 px-3 rounded-[8px] text-[13px] font-medium inline-flex items-center gap-2 bg-white text-[#111827] border border-[rgba(17,24,39,0.12)] hover:bg-[#eceff4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1d4ed8]/30 active:scale-[0.98];
+  transition: background-color 140ms var(--ease-unslop), border-color 140ms var(--ease-unslop), color 140ms var(--ease-unslop), transform 120ms var(--ease-unslop);
 }
 
-/* Panel Header in Light Theme */
-.panel-header {
-  @apply h-8 px-3 border-b border-slate-200 flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-600 bg-slate-50;
+.ctrl-btn-primary {
+  @apply h-8 px-3.5 rounded-[8px] text-[13px] font-medium inline-flex items-center gap-2 bg-[#111827] text-white hover:bg-[#1f2937] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1d4ed8]/40 active:scale-[0.98];
+  transition: background-color 140ms var(--ease-unslop), transform 120ms var(--ease-unslop);
 }
 
-/* Monospace data numbers */
-.font-mono-data {
-  font-family: 'JetBrains Mono', monospace;
+.ctrl-select {
+  @apply h-8 px-2.5 rounded-[8px] text-[13px] font-normal bg-white text-[#111827] border border-[rgba(17,24,39,0.12)] hover:border-[rgba(17,24,39,0.24)] focus:outline-none focus:ring-2 focus:ring-[#1d4ed8]/30;
+  transition: border-color 140ms var(--ease-unslop);
 }

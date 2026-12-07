@@ -86,13 +86,13 @@ function safeRoundRect(
   h: number,
   r: number = 4
 ) {
+  ctx.beginPath();
   if (typeof (ctx as any).roundRect === "function") {
     try {
       (ctx as any).roundRect(x, y, w, h, r);
       return;
     } catch {}
   }
-  ctx.beginPath();
   ctx.moveTo(x + r, y);
   ctx.lineTo(x + w - r, y);
   ctx.quadraticCurveTo(x + w, y, x + w, y + r);
@@ -119,6 +119,8 @@ export class WarehouseRenderer {
     { x: number; y: number; heading: number; speed: number }
   > = {};
   private smoothObstacles: Record<string, { x: number; y: number; heading: number }> = {};
+  private followFocus: { x: number; y: number } | null = null;
+  private lastRafTimeMs: number = 0;
 
   // Global animation tick counter
   private animTick: number = 0;
@@ -160,11 +162,20 @@ export class WarehouseRenderer {
       this.camera.originX = width / 2;
       this.camera.originY = height * 0.49;
       this.camera.scale = Math.min(width * 0.23, height * 0.40);
-    } else {
+      this.camera.targetX = 0.5;
+      this.camera.targetY = 0.5;
+    } else if (this.camera.mode === "Top-Down") {
       // Top-Down CAD mode
       this.camera.originX = width / 2;
       this.camera.originY = height * 0.50;
       this.camera.scale = Math.min(width * 0.38, height * 0.52);
+      this.camera.targetX = 0.5;
+      this.camera.targetY = 0.5;
+    } else {
+      // Industry Follow-Cam: zoomed 3D isometric focus locked smoothly onto selected AMR
+      this.camera.originX = width / 2;
+      this.camera.originY = height * 0.50;
+      this.camera.scale = Math.min(width * 0.23, height * 0.40) * 2.2;
     }
 
     this.camera.panX = panX;
@@ -177,6 +188,7 @@ export class WarehouseRenderer {
     this.camera.panX = 0;
     this.camera.panY = 0;
     this.camera.userZoom = 1.0;
+    this.followFocus = null;
     this.resize(this.width, this.height);
   }
 
@@ -231,35 +243,43 @@ export class WarehouseRenderer {
     if (activeAgents.length === 0) {
       ctx.save();
       ctx.scale(this.dpr, this.dpr);
-      ctx.fillStyle = "#f1f5f9";
+      ctx.fillStyle = "#f5f7fa";
       ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = "#475569";
-      ctx.font = "600 13px Inter, sans-serif";
+      ctx.fillStyle = "#4b5565";
+      ctx.font = "500 13px 'IBM Plex Sans', sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText("Awaiting live simulation frames from backend (/ws/simulation)...", w / 2, h / 2);
+      ctx.fillText("Connecting to live simulation stream...", w / 2, h / 2);
       ctx.restore();
       return;
     }
 
-    // Prune stale cached entities after reset/preset switches and smooth positions
+    // Time-based exponential smoothing + shortest-arc heading slerp (independent of monitor Hz)
+    const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const dtSec = this.lastRafTimeMs > 0 ? Math.min(0.05, Math.max(0.004, (nowMs - this.lastRafTimeMs) / 1000)) : 0.016;
+    this.lastRafTimeMs = nowMs;
+    const posAlpha = 1 - Math.exp(-18 * dtSec);
+    const rotAlpha = 1 - Math.exp(-16 * dtSec);
+    const wrapAngleDiff = (target: number, current: number) => Math.atan2(Math.sin(target - current), Math.cos(target - current));
+
     const activeAgentKeys = new Set(activeAgents.map((a) => a.id));
     Object.keys(this.smoothPositions).forEach((k) => {
       if (!activeAgentKeys.has(k)) delete this.smoothPositions[k];
     });
     activeAgents.forEach((ag) => {
       const cur = this.smoothPositions[ag.id];
+      const tgtHeading = ag.heading ?? 0;
       if (!cur || Math.hypot(ag.position.x - cur.x, ag.position.y - cur.y) > 0.25) {
         this.smoothPositions[ag.id] = {
           x: ag.position.x,
           y: ag.position.y,
-          heading: ag.heading ?? 0,
+          heading: tgtHeading,
           speed: ag.speed ?? 0,
         };
       } else {
-        cur.x += (ag.position.x - cur.x) * 0.32;
-        cur.y += (ag.position.y - cur.y) * 0.32;
-        cur.heading = ag.heading ?? cur.heading;
-        cur.speed = ag.speed ?? cur.speed;
+        cur.x += (ag.position.x - cur.x) * posAlpha;
+        cur.y += (ag.position.y - cur.y) * posAlpha;
+        cur.heading += wrapAngleDiff(tgtHeading, cur.heading) * rotAlpha;
+        cur.speed += ((ag.speed ?? 0) - cur.speed) * posAlpha;
       }
     });
 
@@ -274,9 +294,9 @@ export class WarehouseRenderer {
       if (!cur || Math.hypot(obs.position.x - cur.x, obs.position.y - cur.y) > 0.25) {
         this.smoothObstacles[key] = { x: obs.position.x, y: obs.position.y, heading: rawHeading };
       } else {
-        cur.x += (obs.position.x - cur.x) * 0.35;
-        cur.y += (obs.position.y - cur.y) * 0.35;
-        cur.heading = obs.heading ?? cur.heading;
+        cur.x += (obs.position.x - cur.x) * posAlpha;
+        cur.y += (obs.position.y - cur.y) * posAlpha;
+        cur.heading += wrapAngleDiff(rawHeading, cur.heading) * rotAlpha;
       }
     });
 
@@ -332,12 +352,34 @@ export class WarehouseRenderer {
 
     // CAMERA MODE 1: CLEAN 2D CAD ARCHITECTURAL BLUEPRINT (Top-Down)
     if (cam.mode === "Top-Down") {
+      cam.targetX = 0.5;
+      cam.targetY = 0.5;
       this.renderArchitecturalTopDown(activeAgents, activeTargets, activeObstacles, commLinks, options, racks, aisles, bounds);
       ctx.restore();
       return;
     }
 
-    // CAMERA MODE 2: 2.5D ISOMETRIC FACILITY DIGITAL TWIN
+    // Update smooth cinema-gimbal focus anchor for Follow-Cam
+    if (cam.mode === "Follow-Cam") {
+      const ego = activeAgents.find((a) => a.id === options.selectedRobotId) || activeAgents[0];
+      const egoPos = ego ? (this.smoothPositions[ego.id] || { x: ego.position.x, y: ego.position.y, heading: ego.heading ?? 0 }) : { x: 0.5, y: 0.5, heading: 0 };
+      const aimX = egoPos.x + Math.cos(egoPos.heading) * 0.022;
+      const aimY = egoPos.y + Math.sin(egoPos.heading) * 0.022;
+      if (!this.followFocus) {
+        this.followFocus = { x: aimX, y: aimY };
+      } else {
+        const camAlpha = 1 - Math.exp(-8 * dtSec);
+        this.followFocus.x += (aimX - this.followFocus.x) * camAlpha;
+        this.followFocus.y += (aimY - this.followFocus.y) * camAlpha;
+      }
+      cam.targetX = this.followFocus.x;
+      cam.targetY = this.followFocus.y;
+    } else {
+      cam.targetX = 0.5;
+      cam.targetY = 0.5;
+    }
+
+    // CAMERA MODE 2 & 3: 2.5D ISOMETRIC FACILITY / FOLLOW-CAM DIGITAL TWIN
     // Crisp Industrial Architectural Studio Background (Exact Reference Image Style)
     const bgGrad = ctx.createLinearGradient(0, 0, w, h);
     bgGrad.addColorStop(0, "#eef2f6");
@@ -363,6 +405,9 @@ export class WarehouseRenderer {
       this.renderStationFloorZones(cam, activeTargets);
     }
     this.renderRobotFloorOverlays(cam, activeAgents, activeTargets, options, aisles);
+    if (options.showRays) {
+      this.renderLidarRays(cam, activeAgents, options, false);
+    }
 
     // Fallback demo racks if backend procedural racks aren't supplied
     if (options.visibilityState.racks_all !== false && (!racks || racks.length === 0)) {
@@ -382,6 +427,9 @@ export class WarehouseRenderer {
     }> = [];
 
     if (options.visibilityState.racks_all !== false && racks && racks.length > 0) {
+      const isFollowCam = cam.mode === "Follow-Cam";
+      const rackBaseH = isFollowCam ? 0.030 : 0.08;
+      const palletH = isFollowCam ? 0.010 : 0.025;
       racks.forEach((rk, i) => {
         const hw = rk.w_norm * 0.5;
         const hh = rk.h_norm * 0.5;
@@ -393,10 +441,14 @@ export class WarehouseRenderer {
           maxY: rk.cy_norm + hh,
           centerDepth: projectPoint({ x: rk.cx_norm, y: rk.cy_norm, z: 0 }, cam).depth,
           drawGeometry: () => {
+            if (isFollowCam) {
+              ctx.save();
+              ctx.globalAlpha = 0.72;
+            }
             drawIsoBox(
               ctx,
               { x: rk.cx_norm, y: rk.cy_norm, z: 0 },
-              { width: rk.w_norm, length: rk.h_norm, height: 0.08 },
+              { width: rk.w_norm, length: rk.h_norm, height: rackBaseH },
               {
                 top: "#64748b",
                 left: i % 2 === 0 ? "#475569" : "#334155",
@@ -407,11 +459,14 @@ export class WarehouseRenderer {
             );
             drawIsoBox(
               ctx,
-              { x: rk.cx_norm, y: rk.cy_norm, z: 0.08 },
-              { width: rk.w_norm * 0.72, length: rk.h_norm * 0.72, height: 0.025 },
+              { x: rk.cx_norm, y: rk.cy_norm, z: rackBaseH },
+              { width: rk.w_norm * 0.72, length: rk.h_norm * 0.72, height: palletH },
               { top: "#d97706", left: "#92400e", right: "#b45309", stroke: "#78350f" },
               cam
             );
+            if (isFollowCam) {
+              ctx.restore();
+            }
           },
         });
       });
@@ -428,9 +483,13 @@ export class WarehouseRenderer {
 
     // 5. Cybernetic RF Links & Crisp Top-Layer Floating Labels
     if (options.showRF) {
-      this.renderCommunicationLinks(cam, activeAgents, commLinks, options);
+      this.renderCommunicationLinks(cam, activeAgents, commLinks, options, false);
     }
     orderedItems.forEach((item) => item.drawOverlay?.());
+
+    if (cam.mode === "Follow-Cam") {
+      this.renderFollowCamHud(activeAgents, activeTargets, racks, commLinks, options);
+    }
 
     ctx.restore();
   }
@@ -529,8 +588,21 @@ export class WarehouseRenderer {
     }
 
     // ─────────────────────────────────────────────────────────────
-    // SOLID INDUSTRIAL WAREHOUSE WALLS (Clean Concrete Panels)
+    // SOLID INDUSTRIAL WAREHOUSE WALLS (Skipped in Follow-Cam for clear unobstructed view)
     // ─────────────────────────────────────────────────────────────
+    if (cam.mode === "Follow-Cam") {
+      ctx.beginPath();
+      ctx.moveTo(pTop.x, pTop.y);
+      ctx.lineTo(pRight.x, pRight.y);
+      ctx.lineTo(pBottom.x, pBottom.y);
+      ctx.lineTo(pLeft.x, pLeft.y);
+      ctx.closePath();
+      ctx.strokeStyle = "#d97706";
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+      return;
+    }
+
     const wallHeight = 0.22;
 
     // 1. Back-Left North-West Wall (from pTop to pLeft)
@@ -1287,6 +1359,50 @@ export class WarehouseRenderer {
   }
 
   /**
+   * Resolves the live mission destination station for an AMR (pickup rack vs delivery dock).
+   */
+  private resolveAgentTarget(ag: AgentData, targets: TargetData[]): TargetData | undefined {
+    if (!targets || targets.length === 0) return undefined;
+    const mission: any = ag.mission;
+    if (mission) {
+      const targetStationId = mission.cargo_loaded
+        ? mission.delivery_station_id
+        : mission.pickup_station_id;
+      if (targetStationId) {
+        const matched = targets.find((t) => t.station_id === targetStationId);
+        if (matched) return matched;
+      }
+    }
+    if (ag.assigned_target !== undefined) {
+      return targets[ag.assigned_target % targets.length];
+    }
+    return undefined;
+  }
+
+  private formatAmrLabel(id: string | undefined, idx: number): string {
+    const parsed = id && id.startsWith("agent_") ? parseInt(id.replace("agent_", ""), 10) : idx;
+    const oneBased = Number.isFinite(parsed) ? parsed + 1 : idx + 1;
+    return `AMR-${String(oneBased).padStart(2, "0")}`;
+  }
+
+  /**
+   * Returns true backend rack-free A* navigation waypoints when provided, otherwise safe corridor fallback.
+   */
+  private getAgentPath(
+    ag: AgentData,
+    pos: { x: number; y: number },
+    targets: TargetData[],
+    aisles: AisleData[] = []
+  ): Array<{ x: number; y: number }> {
+    if (ag.planned_path && ag.planned_path.length > 0) {
+      return [{ x: pos.x, y: pos.y }, ...ag.planned_path];
+    }
+    const destTarget = this.resolveAgentTarget(ag, targets);
+    if (!destTarget) return [];
+    return this.computeCorridorWaypoints(pos, destTarget.position, aisles);
+  }
+
+  /**
    * Renders AMR floor corridors, safety footprint rings, and heading arrows at ground level (z = 0).
    */
   private renderRobotFloorOverlays(
@@ -1311,31 +1427,72 @@ export class WarehouseRenderer {
       const isSelected = ag.id === options.selectedRobotId;
       const pScreen = projectPoint({ x: pos.x, y: pos.y, z: 0 }, cam);
 
-      if (targets.length > 0 && ag.assigned_target !== undefined) {
-        const destTarget = targets[ag.assigned_target % targets.length];
-        if (destTarget) {
-          const waypoints = this.computeCorridorWaypoints(pos, destTarget.position, aisles);
-          const screenPoints = waypoints.map((wp) => projectPoint({ x: wp.x, y: wp.y, z: 0 }, cam));
+      const waypoints = this.getAgentPath(ag, pos, targets, aisles);
+      if (waypoints.length > 1) {
+        const screenPoints = waypoints.map((wp) => projectPoint({ x: wp.x, y: wp.y, z: 0 }, cam));
+
+        ctx.save();
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        if (isSelected) {
+          // Soft guide glow under selected unit's active rack-free route
+          ctx.beginPath();
+          ctx.moveTo(screenPoints[0].x, screenPoints[0].y);
+          for (let i = 1; i < screenPoints.length; i++) ctx.lineTo(screenPoints[i].x, screenPoints[i].y);
+          ctx.strokeStyle = "rgba(29, 78, 216, 0.22)";
+          ctx.lineWidth = 6.0;
+          ctx.stroke();
 
           ctx.beginPath();
           ctx.moveTo(screenPoints[0].x, screenPoints[0].y);
-          for (let i = 1; i < screenPoints.length; i++) {
-            ctx.lineTo(screenPoints[i].x, screenPoints[i].y);
-          }
-          ctx.strokeStyle = isSelected ? theme.primary : theme.ring;
-          ctx.lineWidth = isSelected ? 2.2 : 1.5;
-          ctx.setLineDash([5, 4]);
+          for (let i = 1; i < screenPoints.length; i++) ctx.lineTo(screenPoints[i].x, screenPoints[i].y);
+          ctx.strokeStyle = "#1d4ed8";
+          ctx.lineWidth = 2.4;
           ctx.stroke();
-          ctx.setLineDash([]);
 
+          // Directional flow chevrons along path segments
+          for (let i = 0; i < screenPoints.length - 1; i++) {
+            const a = screenPoints[i];
+            const b = screenPoints[i + 1];
+            const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+            if (segLen > 24) {
+              const mx = (a.x + b.x) * 0.5;
+              const my = (a.y + b.y) * 0.5;
+              const ang = Math.atan2(b.y - a.y, b.x - a.x);
+              ctx.beginPath();
+              ctx.moveTo(mx + Math.cos(ang) * 4, my + Math.sin(ang) * 4);
+              ctx.lineTo(mx - Math.cos(ang - 0.55) * 4.5, my - Math.sin(ang - 0.55) * 4.5);
+              ctx.lineTo(mx - Math.cos(ang + 0.55) * 4.5, my - Math.sin(ang + 0.55) * 4.5);
+              ctx.closePath();
+              ctx.fillStyle = "#1d4ed8";
+              ctx.fill();
+            }
+          }
+
+          // Clean intermediate turn markers + final destination beacon ring
           for (let i = 1; i < screenPoints.length; i++) {
             const wp = screenPoints[i];
+            const isGoal = i === screenPoints.length - 1;
             ctx.beginPath();
-            ctx.arc(wp.x, wp.y, 2.2, 0, Math.PI * 2);
-            ctx.fillStyle = theme.ring;
+            ctx.arc(wp.x, wp.y, isGoal ? 4.5 : 2.2, 0, Math.PI * 2);
+            ctx.fillStyle = isGoal ? "#16a34a" : "#ffffff";
             ctx.fill();
+            ctx.strokeStyle = isGoal ? "#ffffff" : "#1d4ed8";
+            ctx.lineWidth = 1.4;
+            ctx.stroke();
           }
+        } else {
+          // Unobtrusive muted path trace for unselected AMRs
+          ctx.beginPath();
+          ctx.moveTo(screenPoints[0].x, screenPoints[0].y);
+          for (let i = 1; i < screenPoints.length; i++) ctx.lineTo(screenPoints[i].x, screenPoints[i].y);
+          ctx.strokeStyle = theme.glow;
+          ctx.lineWidth = 1.25;
+          ctx.setLineDash([4, 4]);
+          ctx.stroke();
+          ctx.setLineDash([]);
         }
+        ctx.restore();
       }
 
       const rInner = 14;
@@ -1351,6 +1508,16 @@ export class WarehouseRenderer {
       ctx.strokeStyle = isSelected ? theme.ring : theme.glow;
       ctx.lineWidth = 0.9;
       ctx.stroke();
+
+      if (isSelected && cam.mode === "Follow-Cam") {
+        ctx.beginPath();
+        ctx.ellipse(pScreen.x, pScreen.y, 32, 17.5, 0, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(29, 78, 216, 0.55)";
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
 
       const fwd1 = 0.020;
       const fwd2 = 0.040;
@@ -1480,7 +1647,7 @@ export class WarehouseRenderer {
           }
         },
         drawOverlay: () => {
-          const botLabel = (ag.id || "AMR").replace("agent_", "AMR-0");
+          const botLabel = this.formatAmrLabel(ag.id, idx);
           ctx.font = "bold 7px 'JetBrains Mono', monospace";
           const tagMetrics = ctx.measureText(botLabel);
           const tagW = Math.max(38, tagMetrics.width + 10);
@@ -1717,76 +1884,278 @@ export class WarehouseRenderer {
   }
 
   /**
-   * Renders High-Tech Inter-Agent Communication Laser Links & Traveling Photons (Clean, No Clutter)
+   * Renders geometric 360-deg LiDAR rays around each AMR from live backend obstacle distances.
+   */
+  private renderLidarRays(
+    cam: CameraConfig,
+    agents: AgentData[],
+    options: RenderOptions,
+    isTopDown: boolean = false
+  ) {
+    if (!options.showRays) return;
+    const ctx = this.ctx;
+    const zPlane = isTopDown ? 0 : 0.018;
+
+    agents.forEach((ag) => {
+      if (options.visibilityState && options.visibilityState[ag.id] === false) return;
+      const smooth = this.smoothPositions[ag.id];
+      const ox = smooth ? smooth.x : ag.position.x;
+      const oy = smooth ? smooth.y : ag.position.y;
+      const heading = smooth?.heading ?? ag.heading ?? 0;
+      const rays = ag.lidar && ag.lidar.length > 0 ? ag.lidar : [1, 1, 1, 1, 1, 1, 1, 1];
+      const maxRangeNorm = ag.lidar_range_norm ?? 0.14;
+      const isSelected = ag.id === options.selectedRobotId;
+
+      const pOrigin = projectPoint({ x: ox, y: oy, z: zPlane }, cam);
+      const endpoints: Array<{ x: number; y: number; frac: number }> = [];
+
+      for (let i = 0; i < rays.length; i++) {
+        const angle = heading + (i * Math.PI * 2) / rays.length;
+        const frac = Math.max(0.08, Math.min(1.0, rays[i]));
+        const dist = frac * maxRangeNorm;
+        const ex = ox + Math.cos(angle) * dist;
+        const ey = oy + Math.sin(angle) * dist;
+        const pEnd = projectPoint({ x: ex, y: ey, z: zPlane }, cam);
+        endpoints.push({ x: pEnd.x, y: pEnd.y, frac });
+      }
+
+      if (endpoints.length > 2) {
+        ctx.beginPath();
+        ctx.moveTo(endpoints[0].x, endpoints[0].y);
+        for (let i = 1; i < endpoints.length; i++) {
+          ctx.lineTo(endpoints[i].x, endpoints[i].y);
+        }
+        ctx.closePath();
+        ctx.fillStyle = isSelected
+          ? "rgba(29, 78, 216, 0.12)"
+          : isTopDown
+          ? "rgba(56, 189, 248, 0.10)"
+          : "rgba(2, 132, 199, 0.07)";
+        ctx.fill();
+      }
+
+      endpoints.forEach((ep) => {
+        const isHit = ep.frac < 0.88;
+        const isClose = ep.frac < 0.45;
+        ctx.beginPath();
+        ctx.moveTo(pOrigin.x, pOrigin.y);
+        ctx.lineTo(ep.x, ep.y);
+        ctx.strokeStyle = isClose
+          ? "rgba(220, 38, 38, 0.72)"
+          : isHit
+          ? "rgba(217, 119, 6, 0.65)"
+          : isTopDown
+          ? "rgba(56, 189, 248, 0.45)"
+          : "rgba(2, 132, 199, 0.42)";
+        ctx.lineWidth = isSelected ? 1.5 : 1.0;
+        ctx.stroke();
+
+        if (isHit) {
+          ctx.beginPath();
+          ctx.arc(ep.x, ep.y, isSelected ? 2.8 : 2.1, 0, Math.PI * 2);
+          ctx.fillStyle = isClose ? "#dc2626" : "#d97706";
+          ctx.fill();
+        }
+      });
+    });
+  }
+
+  /**
+   * Renders crisp, event-driven inter-agent RF packet transmissions.
+   * Idle frames keep zero visual clutter; active TX renders Cobalt/Cyan directed arcs + sender halo,
+   * while channel drops render only a brief midpoint X tick instead of lingering red lines.
    */
   private renderCommunicationLinks(
     cam: CameraConfig,
     agents: AgentData[],
     commLinks: CommLinkData[],
-    options: RenderOptions
+    options: RenderOptions,
+    isTopDown: boolean = false
   ) {
     if (!options.showRF) return;
     const ctx = this.ctx;
+    const zPlane = isTopDown ? 0 : 0.028;
 
+    const getPos = (id: string): { x: number; y: number } | null => {
+      const s = this.smoothPositions[id];
+      if (s) return { x: s.x, y: s.y };
+      const ag = agents.find((a) => a.id === id);
+      return ag ? ag.position : null;
+    };
+
+    const drawDirectedArc = (
+      pS: { x: number; y: number },
+      pR: { x: number; y: number },
+      fade: number,
+      callout?: string
+    ) => {
+      const dx = pR.x - pS.x;
+      const dy = pR.y - pS.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 2) return;
+      const lift = Math.min(28, len * 0.18);
+      const cx = (pS.x + pR.x) * 0.5;
+      const cy = (pS.y + pR.y) * 0.5 - (isTopDown ? 0 : lift);
+
+      // Soft Cobalt outer glow
+      ctx.beginPath();
+      ctx.moveTo(pS.x, pS.y);
+      ctx.quadraticCurveTo(cx, cy, pR.x, pR.y);
+      ctx.strokeStyle = isTopDown
+        ? `rgba(56, 189, 248, ${(0.28 * fade).toFixed(2)})`
+        : `rgba(29, 78, 216, ${(0.24 * fade).toFixed(2)})`;
+      ctx.lineWidth = 4.0;
+      ctx.lineCap = "round";
+      ctx.stroke();
+
+      // Core gradient beam (Cobalt -> Cyan)
+      const grad = ctx.createLinearGradient(pS.x, pS.y, pR.x, pR.y);
+      grad.addColorStop(0, `rgba(29, 78, 216, ${(0.95 * fade).toFixed(2)})`);
+      grad.addColorStop(1, `rgba(6, 182, 212, ${(0.95 * fade).toFixed(2)})`);
+      ctx.beginPath();
+      ctx.moveTo(pS.x, pS.y);
+      ctx.quadraticCurveTo(cx, cy, pR.x, pR.y);
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 1.9;
+      ctx.stroke();
+
+      // Directional arrowhead near recipient
+      const ang = Math.atan2(pR.y - cy, pR.x - cx);
+      ctx.beginPath();
+      ctx.moveTo(pR.x, pR.y);
+      ctx.lineTo(pR.x - Math.cos(ang - 0.4) * 7, pR.y - Math.sin(ang - 0.4) * 7);
+      ctx.lineTo(pR.x - Math.cos(ang + 0.4) * 7, pR.y - Math.sin(ang + 0.4) * 7);
+      ctx.closePath();
+      ctx.fillStyle = `rgba(6, 182, 212, ${fade.toFixed(2)})`;
+      ctx.fill();
+
+      // Single smooth traveling telemetry pulse along quadratic arc
+      const t = (this.animTick * 0.06) % 1.0;
+      const inv = 1 - t;
+      const px = inv * inv * pS.x + 2 * inv * t * cx + t * t * pR.x;
+      const py = inv * inv * pS.y + 2 * inv * t * cy + t * t * pR.y;
+      ctx.beginPath();
+      ctx.arc(px, py, 3.0, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(255, 255, 255, ${fade.toFixed(2)})`;
+      ctx.fill();
+      ctx.strokeStyle = `rgba(29, 78, 216, ${fade.toFixed(2)})`;
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+
+      // Receiver ping ring
+      ctx.beginPath();
+      ctx.arc(pR.x, pR.y, 6.5, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(6, 182, 212, ${(0.75 * fade).toFixed(2)})`;
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+
+      // Optional clear TX callout pill at arc apex
+      if (callout) {
+        const apexX = 0.25 * pS.x + 0.5 * cx + 0.25 * pR.x;
+        const apexY = 0.25 * pS.y + 0.5 * cy + 0.25 * pR.y - 10;
+        ctx.font = "600 8px 'JetBrains Mono', monospace";
+        const cw = ctx.measureText(callout).width + 10;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0.55, fade);
+        ctx.fillStyle = isTopDown ? "rgba(15, 23, 42, 0.92)" : "rgba(255, 255, 255, 0.94)";
+        safeRoundRect(ctx, apexX - cw * 0.5, apexY - 7, cw, 14, 4);
+        ctx.fill();
+        ctx.strokeStyle = "#1d4ed8";
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
+        ctx.fillStyle = isTopDown ? "#e2e8f0" : "#111827";
+        ctx.textAlign = "center";
+        ctx.fillText(callout, apexX, apexY + 2.8);
+        ctx.restore();
+      }
+    };
+
+    const drawnPairs = new Set<string>();
+    const activeSenders = new Set<string>();
+
+    // 1. Live active & recent packet events from StochasticChannelSimulator
+    commLinks.forEach((lk) => {
+      const p1w = getPos(lk.sender) ?? lk.from;
+      const p2w = getPos(lk.receiver) ?? lk.to;
+      if (!p1w || !p2w) return;
+      drawnPairs.add(`${lk.sender}->${lk.receiver}`);
+
+      const pSender = projectPoint({ x: p1w.x, y: p1w.y, z: zPlane }, cam);
+      const pRec = projectPoint({ x: p2w.x, y: p2w.y, z: zPlane }, cam);
+      const age = lk.age_steps ?? 0;
+      const dropped = Boolean(lk.status && lk.status !== "delivered");
+
+      if (dropped) {
+        // Brief minimal diagnostic drop indicator (fades in 1 step, no long messy red web)
+        const fade = Math.max(0.2, 0.75 - age * 0.45);
+        const mx = pSender.x + (pRec.x - pSender.x) * 0.42;
+        const my = pSender.y + (pRec.y - pSender.y) * 0.42;
+        ctx.beginPath();
+        ctx.setLineDash([3, 3]);
+        ctx.moveTo(pSender.x, pSender.y);
+        ctx.lineTo(mx, my);
+        ctx.strokeStyle = `rgba(217, 119, 6, ${(0.55 * fade).toFixed(2)})`;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.beginPath();
+        ctx.moveTo(mx - 3, my - 3);
+        ctx.lineTo(mx + 3, my + 3);
+        ctx.moveTo(mx + 3, my - 3);
+        ctx.lineTo(mx - 3, my + 3);
+        ctx.strokeStyle = `rgba(220, 38, 38, ${(0.85 * fade).toFixed(2)})`;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      } else {
+        activeSenders.add(lk.sender);
+        const fade = Math.max(0.28, 1.0 - age * 0.11);
+        const involvesSelected = lk.sender === options.selectedRobotId || lk.receiver === options.selectedRobotId;
+        const showLabel = cam.mode === "Follow-Cam" || involvesSelected;
+        const sTag = this.formatAmrLabel(lk.sender, 0);
+        const rTag = this.formatAmrLabel(lk.receiver, 0);
+        const callout = showLabel ? `${sTag}→${rTag} · ${lk.bytes ?? 80}B` : undefined;
+        drawDirectedArc(pSender, pRec, fade, callout);
+      }
+    });
+
+    // 2. Immediate same-step transmission burst animation & sender TX pulse halo
     agents.forEach((sender) => {
       const isSent = sender.communication?.sent ?? false;
-      const senderPos = this.smoothPositions[sender.id];
+      const senderPos = getPos(sender.id);
       if (!senderPos) return;
-      const pSender = projectPoint({ x: senderPos.x, y: senderPos.y, z: 0.020 }, cam);
+      const pSender = projectPoint({ x: senderPos.x, y: senderPos.y, z: zPlane }, cam);
+
+      if (isSent || activeSenders.has(sender.id)) {
+        const pulse = 9 + (this.animTick * 0.9) % 14;
+        ctx.beginPath();
+        ctx.ellipse(
+          pSender.x,
+          pSender.y,
+          pulse,
+          isTopDown ? pulse : pulse * 0.55,
+          0,
+          0,
+          Math.PI * 2
+        );
+        ctx.strokeStyle = `rgba(29, 78, 216, ${Math.max(0.18, 0.72 - pulse / 26).toFixed(2)})`;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
 
       if (isSent) {
         const recipients = sender.communication?.recipients || [];
-        if (recipients.length === 0) return;
-
-        const topRecId = recipients[0];
-        const recPos = this.smoothPositions[topRecId];
-        if (!recPos) return;
-        const pRec = projectPoint({ x: recPos.x, y: recPos.y, z: 0.020 }, cam);
-
-        // 1. Concentric Floor Transmission Shockwaves Under Transmitting AMR
-        for (let ring = 0; ring < 2; ring++) {
-          const waveRadius = 10 + ((this.animTick * 0.8 + ring * 12) % 30) * 0.40;
-          ctx.beginPath();
-          ctx.ellipse(pSender.x, pSender.y, waveRadius, waveRadius * 0.55, 0, 0, Math.PI * 2);
-          ctx.strokeStyle = `rgba(6, 182, 212, ${Math.max(0.1, 0.60 - waveRadius / 30)})`;
-          ctx.lineWidth = 1.2;
-          ctx.stroke();
-        }
-
-        // 2. Dual-Layer Cyber Laser Conduit Connecting Sender & Recipient
-        // Outer Glowing Aura
-        ctx.beginPath();
-        ctx.moveTo(pSender.x, pSender.y);
-        ctx.lineTo(pRec.x, pRec.y);
-        ctx.strokeStyle = "rgba(6, 182, 212, 0.40)";
-        ctx.lineWidth = 3.5;
-        ctx.lineCap = "round";
-        ctx.stroke();
-
-        // Inner Sharp Laser Core Line
-        ctx.beginPath();
-        ctx.moveTo(pSender.x, pSender.y);
-        ctx.lineTo(pRec.x, pRec.y);
-        ctx.strokeStyle = "#a5f3fc";
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-
-        // 3. Streaming Photon Micro-Packets Traveling Along Conduit
-        for (let pkt = 0; pkt < 3; pkt++) {
-          const pktProgress = ((this.animTick * 0.035 + pkt * 0.33) % 1.0);
-          const px = pSender.x + (pRec.x - pSender.x) * pktProgress;
-          const py = pSender.y + (pRec.y - pSender.y) * pktProgress;
-
-          ctx.beginPath();
-          ctx.arc(px, py, 2.8, 0, Math.PI * 2);
-          ctx.fillStyle = "#ffffff";
-          ctx.fill();
-
-          ctx.beginPath();
-          ctx.arc(px, py, 5.5, 0, Math.PI * 2);
-          ctx.fillStyle = "rgba(6, 182, 212, 0.50)";
-          ctx.fill();
-        }
+        recipients.forEach((recId) => {
+          if (drawnPairs.has(`${sender.id}->${recId}`)) return;
+          const recPos = getPos(recId);
+          if (!recPos) return;
+          const pRec = projectPoint({ x: recPos.x, y: recPos.y, z: zPlane }, cam);
+          const involvesSelected = sender.id === options.selectedRobotId || recId === options.selectedRobotId;
+          const callout = (cam.mode === "Follow-Cam" || involvesSelected)
+            ? `${this.formatAmrLabel(sender.id, 0)}→${this.formatAmrLabel(recId, 0)} · ${sender.communication?.bytes ?? 80}B`
+            : undefined;
+          drawDirectedArc(pSender, pRec, 1.0, callout);
+        });
       }
     });
   }
@@ -1921,7 +2290,7 @@ export class WarehouseRenderer {
       });
     }
 
-    // 2D Station Pads (Pickup, Delivery, Charging)
+    // 2D Station Pads (Pickup, Delivery, Charging) with non-overlapping label placement
     targets.forEach((st, idx) => {
       const sType = st.station_type ?? (idx < 3 ? "pickup" : "delivery");
       const p = projectPoint({ x: st.position.x, y: st.position.y }, cam);
@@ -1937,7 +2306,8 @@ export class WarehouseRenderer {
       ctx.fillStyle = color;
       ctx.font = "bold 7px 'JetBrains Mono', monospace";
       ctx.textAlign = "center";
-      ctx.fillText(st.label || sType.toUpperCase(), p.x, q0.y - 3);
+      const labelY = sType === "delivery" ? q1.y + 9 : q0.y - 4;
+      ctx.fillText(st.label || sType.toUpperCase(), p.x, labelY);
     });
 
     // 2D Forklifts & Obstacles (world-radius proportional)
@@ -1960,6 +2330,61 @@ export class WarehouseRenderer {
         ctx.fillText(obs.name || "FL", p.x, p.y - pxRad - 4);
       }
     });
+
+    // 2D Planned Corridor Routes (true rack-free backend A* waypoints, clean hierarchy)
+    agents.forEach((ag, idx) => {
+      const pos = this.smoothPositions[ag.id] || ag.position;
+      const waypoints = this.getAgentPath(ag, pos, targets, aisles);
+      if (waypoints.length < 2) return;
+      const isSelected = ag.id === options.selectedRobotId;
+      const theme = AGENT_THEMES[idx % AGENT_THEMES.length];
+      const pts = waypoints.map((wp) => projectPoint({ x: wp.x, y: wp.y }, cam));
+
+      ctx.save();
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      if (isSelected) {
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.strokeStyle = "rgba(52, 211, 153, 0.25)";
+        ctx.lineWidth = 6.0;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.strokeStyle = "#34d399";
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+
+        for (let i = 1; i < pts.length; i++) {
+          const isGoal = i === pts.length - 1;
+          ctx.beginPath();
+          ctx.arc(pts[i].x, pts[i].y, isGoal ? 4.2 : 2.0, 0, Math.PI * 2);
+          ctx.fillStyle = isGoal ? "#34d399" : "#ffffff";
+          ctx.fill();
+        }
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.strokeStyle = theme.glow;
+        ctx.lineWidth = 1.1;
+        ctx.setLineDash([3, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
+    });
+
+    // 2D LiDAR Rays & RF Communication Links
+    if (options.showRays) {
+      this.renderLidarRays(cam, agents, options, true);
+    }
+    if (options.showRF) {
+      this.renderCommunicationLinks(cam, agents, commLinks, options, true);
+    }
 
     // 2D AMRs (world-radius proportional)
     agents.forEach((ag, idx) => {
@@ -1990,589 +2415,161 @@ export class WarehouseRenderer {
       ctx.fillStyle = "#ffffff";
       ctx.font = "bold 8px 'JetBrains Mono', monospace";
       ctx.textAlign = "center";
-      ctx.fillText(`AMR 0${idx + 1}`, p.x, p.y - pxRad - 5);
+      ctx.fillText(this.formatAmrLabel(ag.id, idx), p.x, p.y - pxRad - 5);
     });
 
-    // Top Header Banner in CAD Mode
+    // Bottom-Right Badge in CAD Mode (unobstructed by top-left switcher)
+    const bannerX = Math.max(16, w - 256);
+    const bannerY = Math.max(16, h - 44);
     ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
-    ctx.fillRect(16, 16, 260, 32);
+    ctx.fillRect(bannerX, bannerY, 240, 28);
     ctx.strokeStyle = "#38bdf8";
     ctx.lineWidth = 1;
-    ctx.strokeRect(16, 16, 260, 32);
+    ctx.strokeRect(bannerX, bannerY, 240, 28);
 
     ctx.fillStyle = "#38bdf8";
-    ctx.font = "bold 11px 'JetBrains Mono', monospace";
+    ctx.font = "bold 10px 'JetBrains Mono', monospace";
     ctx.textAlign = "left";
-    ctx.fillText("CAD ARCHITECTURAL FLOORPLAN (2D)", 28, 36);
+    ctx.fillText("2D CAD FLOORPLAN VIEW", bannerX + 12, bannerY + 18);
   }
 
   /**
-   * CAMERA MODE 1: PHOTOREALISTIC NVIDIA ISAAC SIM 3RD-PERSON CHASE DIGITAL TWIN (Image 2 Reference)
+   * Industry-style Follow-Cam Telemetry Strip & Facility Radar Minimap
    */
-  private renderTrueAgentFrontCameraView(
+  private renderFollowCamHud(
     agents: AgentData[],
     targets: TargetData[],
-    obstacles: ObstacleData[],
+    racks: RackData[],
+    commLinks: CommLinkData[],
     options: RenderOptions
   ) {
     const ctx = this.ctx;
     const w = this.width;
     const h = this.height;
 
-    // Gracefully bind to the user-selected AMR or active leader
-    const curAgent = agents.find((a) => a.id === options.selectedRobotId) || agents[0];
-    const curPos = this.smoothPositions[curAgent?.id || "agent_0"] || {
-      x: curAgent?.position?.x ?? 0.5,
-      y: curAgent?.position?.y ?? 0.5,
-      heading: curAgent?.heading ?? 0,
-      speed: curAgent?.speed ?? 0,
+    const ego = agents.find((a) => a.id === options.selectedRobotId) || agents[0];
+    if (!ego) return;
+
+    const egoPos = this.smoothPositions[ego.id] || {
+      x: ego.position.x,
+      y: ego.position.y,
+      heading: ego.heading ?? 0,
+      speed: ego.speed ?? 0,
     };
-    const botIdx = parseInt((curAgent?.id || "agent_0").replace("agent_", ""), 10) || 0;
-    const theme = AGENT_THEMES[botIdx % AGENT_THEMES.length];
-    const robotName = `Robot 0${botIdx + 1}`;
+    const egoIdx = Math.max(0, agents.findIndex((a) => a.id === ego.id));
+    const robotLabel = this.formatAmrLabel(ego.id, egoIdx);
+    const destTarget = this.resolveAgentTarget(ego, targets);
 
-    const horizonY = h * 0.38;
-    const aisleCenterX = w * 0.50;
-
-    // ─────────────────────────────────────────────────────────────
-    // 1. OVERHEAD HIGH-BAY CEILING & STRUCTURAL STEEL TRUSSES
-    // ─────────────────────────────────────────────────────────────
-    const ceilGrad = ctx.createLinearGradient(0, 0, 0, horizonY);
-    ceilGrad.addColorStop(0, "#070a10");
-    ceilGrad.addColorStop(0.4, "#0c111c");
-    ceilGrad.addColorStop(1, "#161e2e");
-    ctx.fillStyle = ceilGrad;
-    ctx.fillRect(0, 0, w, horizonY);
-
-    // Structural Steel Roof Trusses
-    ctx.strokeStyle = "rgba(71, 85, 105, 0.35)";
-    ctx.lineWidth = 1.2;
-    for (let i = 1; i <= 5; i++) {
-      const ly = horizonY * (i / 6);
-      const spanW = 100 + i * (w * 0.16);
-      ctx.beginPath();
-      ctx.moveTo(aisleCenterX - spanW / 2, ly);
-      ctx.lineTo(aisleCenterX + spanW / 2, ly);
-      ctx.stroke();
-
-      // Suspended Linear LED High-Bay Light Fixtures (Illuminating the Aisle)
-      const lumW = spanW * 0.55;
-      ctx.fillStyle = "rgba(226, 232, 240, 0.85)";
-      ctx.fillRect(aisleCenterX - lumW / 2, ly - 2, lumW, 2);
-
-      // Downward Specular Light Cone on the Aisle
-      const coneGrad = ctx.createLinearGradient(0, ly, 0, horizonY);
-      coneGrad.addColorStop(0, "rgba(255, 255, 255, 0.08)");
-      coneGrad.addColorStop(1, "rgba(255, 255, 255, 0.00)");
-      ctx.fillStyle = coneGrad;
-      ctx.beginPath();
-      ctx.moveTo(aisleCenterX - lumW / 2, ly);
-      ctx.lineTo(aisleCenterX + lumW / 2, ly);
-      ctx.lineTo(aisleCenterX + spanW * 0.65, horizonY);
-      ctx.lineTo(aisleCenterX - spanW * 0.65, horizonY);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    // Distant Warehouse Vista Background (Atmospheric Depth)
-    const distVistaGrad = ctx.createLinearGradient(0, horizonY - 40, 0, horizonY + 30);
-    distVistaGrad.addColorStop(0, "#161e2e");
-    distVistaGrad.addColorStop(0.5, "#222c3f");
-    distVistaGrad.addColorStop(1, "#1e2433");
-    ctx.fillStyle = distVistaGrad;
-    ctx.fillRect(aisleCenterX - 90, horizonY - 40, 180, 70);
-
-    // Distant Pallet Racks in Fog
-    ctx.fillStyle = "rgba(51, 65, 85, 0.60)";
-    ctx.fillRect(aisleCenterX - 80, horizonY - 32, 70, 32);
-    ctx.fillRect(aisleCenterX + 10, horizonY - 32, 70, 32);
-
-    // ─────────────────────────────────────────────────────────────
-    // 2. POLISHED DARK INDUSTRIAL CONCRETE FLOOR (Image 2 Reference)
-    // ─────────────────────────────────────────────────────────────
-    const floorGrad = ctx.createLinearGradient(0, horizonY, 0, h);
-    floorGrad.addColorStop(0, "#1a202c");
-    floorGrad.addColorStop(0.30, "#242c3d");
-    floorGrad.addColorStop(0.70, "#2a3447");
-    floorGrad.addColorStop(1, "#333e54");
-    ctx.fillStyle = floorGrad;
-    ctx.fillRect(0, horizonY, w, h - horizonY);
-
-    // Specular Central Light Sheen (Reflection of Overhead High-Bay LEDs)
-    const sheenGrad = ctx.createRadialGradient(
-      aisleCenterX,
-      horizonY + (h - horizonY) * 0.60,
-      30,
-      aisleCenterX,
-      horizonY + (h - horizonY) * 0.60,
-      w * 0.40
+    // Active / recent RF communication summary for this unit
+    const activeEgoLink = commLinks.find(
+      (lk) => lk.status === "delivered" && (lk.sender === ego.id || lk.receiver === ego.id)
     );
-    sheenGrad.addColorStop(0, "rgba(255, 255, 255, 0.14)");
-    sheenGrad.addColorStop(0.5, "rgba(255, 255, 255, 0.04)");
-    sheenGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
-    ctx.fillStyle = sheenGrad;
-    ctx.fillRect(0, horizonY, w, h - horizonY);
+    const rfSummary = ego.communication?.sent && ego.communication.recipients?.length
+      ? `TX→${this.formatAmrLabel(ego.communication.recipients[0], 0)} (${ego.communication.bytes}B)`
+      : activeEgoLink
+      ? `${activeEgoLink.sender === ego.id ? "TX→" : "RX←"}${this.formatAmrLabel(
+          activeEgoLink.sender === ego.id ? activeEgoLink.receiver : activeEgoLink.sender,
+          0
+        )} (${activeEgoLink.bytes}B)`
+      : "RF Idle (Cached)";
 
-    // Floor Expansion Joint Perspective Grid Lines (Fine, Sleek Lines)
-    ctx.strokeStyle = "rgba(148, 163, 184, 0.12)";
-    ctx.lineWidth = 1;
-    for (let x = -w * 0.2; x <= w * 1.2; x += 55) {
-      ctx.beginPath();
-      ctx.moveTo(aisleCenterX, horizonY);
-      ctx.lineTo(x, h);
-      ctx.stroke();
-    }
-    for (let y = horizonY + 16; y < h; y += (y - horizonY) * 0.40 + 8) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(w, y);
-      ctx.stroke();
-    }
+    // 1. Crisp Ink Light Telemetry Bar (Bottom-Center)
+    const goalDist = destTarget
+      ? Math.hypot(destTarget.position.x - egoPos.x, destTarget.position.y - egoPos.y).toFixed(2)
+      : "--";
+    const goalName = destTarget?.label || "--";
+    const phase = ego.mission?.phase || "ACTIVE";
+    const hudText = `${robotLabel}  ·  ${egoPos.speed.toFixed(3)} u/step  ·  ${phase}  ·  Goal: ${goalName} (${goalDist}u)  ·  ${rfSummary}`;
 
-    // ─────────────────────────────────────────────────────────────
-    // 3. FLANKING HIGH-BAY PALLET RACKS & SIGNS (A4/A5 on Left, B4/B5 on Right)
-    // ─────────────────────────────────────────────────────────────
-    const drawRealisticAisleRacks = (isLeft: boolean) => {
-      const side = isLeft ? -1 : 1;
-      const innerTopX = aisleCenterX + side * (w * 0.20);
-      const innerBotX = aisleCenterX + side * (w * 0.40);
-      const outerTopX = aisleCenterX + side * (w * 0.38);
-      const outerBotX = aisleCenterX + side * (w * 0.58);
+    ctx.font = "500 11px 'JetBrains Mono', monospace";
+    const pillW = Math.min(w - 340, Math.max(360, ctx.measureText(hudText).width + 36));
+    const pillX = w * 0.5 - pillW * 0.5;
+    const pillY = h - 40;
 
-      const uprights = 4;
-      for (let u = 0; u < uprights; u++) {
-        const t = (u + 1) / uprights;
-        const colX = innerTopX + (innerBotX - innerTopX) * t;
-        const colTopY = horizonY - 50 - t * 150;
-        const colBotY = h;
-        const colW = 8 + t * 12;
-
-        // Heavy Industrial Yellow Upright Column
-        ctx.fillStyle = "#eab308";
-        ctx.fillRect(colX - colW / 2, colTopY, colW, colBotY - colTopY);
-        ctx.strokeStyle = "#a16207";
-        ctx.lineWidth = 1;
-        ctx.strokeRect(colX - colW / 2, colTopY, colW, colBotY - colTopY);
-
-        // Column Teardrop Slot Punches
-        ctx.fillStyle = "#713f12";
-        const slotSteps = Math.round(10 + t * 12);
-        for (let s = 1; s < slotSteps; s++) {
-          const sy = colTopY + (colBotY - colTopY) * (s / slotSteps);
-          ctx.fillRect(colX - 1.5, sy, 3, 2);
-        }
-
-        // Heavy Base Footplate on Floor
-        ctx.fillStyle = "#334155";
-        ctx.fillRect(colX - colW * 0.7, colBotY - 8, colW * 1.4, 8);
-
-        // Aisle Location Signs (A4, A5 on Left; B4, B5 on Right - Image 2 Reference)
-        if (u === 1 || u === 2) {
-          const signY = colTopY + (colBotY - colTopY) * 0.35;
-          const signW = 24 + t * 14;
-          const signH = 18 + t * 9;
-
-          ctx.fillStyle = "#facc15";
-          ctx.fillRect(colX - signW / 2, signY - signH / 2, signW, signH);
-          ctx.strokeStyle = "#854d0e";
-          ctx.lineWidth = 1.2;
-          ctx.strokeRect(colX - signW / 2, signY - signH / 2, signW, signH);
-
-          ctx.fillStyle = "#0f172a";
-          ctx.font = `bold ${Math.round(8.5 + t * 3.5)}px 'JetBrains Mono', monospace`;
-          ctx.textAlign = "center";
-          const signLabel = isLeft ? (u === 1 ? "A4" : "A5") : (u === 1 ? "B4" : "B5");
-          ctx.fillText(signLabel, colX, signY + 3.5 + t * 1.5);
-        }
-      }
-
-      // Industrial Orange Load Beams & Multi-Tier Wooden Pallets with Stacked Cartons
-      const numTiers = 4;
-      for (let tier = 1; tier <= numTiers; tier++) {
-        const tierT = tier / numTiers;
-        const beamY0 = horizonY - 24 + tierT * 26;
-        const beamY1 = horizonY - 30 + tierT * (h * 0.58);
-
-        // Heavy Orange Horizontal Load Beam
-        ctx.strokeStyle = "#ea580c";
-        ctx.lineWidth = 4 + tierT * 3;
-        ctx.beginPath();
-        ctx.moveTo(innerTopX, beamY0);
-        ctx.lineTo(innerBotX, beamY1);
-        ctx.stroke();
-
-        // Stacked Wooden Pallets & Cardboard Shipping Cartons
-        const palletsPerTier = 3;
-        for (let p = 1; p <= palletsPerTier; p++) {
-          const pt = p / (palletsPerTier + 0.6);
-          const px = innerTopX + (innerBotX - innerTopX) * pt;
-          const py = beamY0 + (beamY1 - beamY0) * pt;
-          const boxW = 18 + pt * 32;
-          const boxH = 14 + pt * 26;
-
-          // Wooden Pallet Base
-          ctx.fillStyle = "#a97142";
-          ctx.fillRect(px - boxW / 2, py - 5, boxW, 5);
-          ctx.fillStyle = "#8b5a2b";
-          ctx.fillRect(px - boxW / 2, py - 3, boxW, 2);
-
-          // Cardboard Corrugated Carton (Warm Cardboard Brown)
-          const isDualBox = (tier + p) % 2 === 0;
-          if (isDualBox) {
-            // Stack of 2 smaller boxes
-            const subH = boxH * 0.48;
-            ctx.fillStyle = "#deb887";
-            ctx.fillRect(px - boxW / 2, py - 5 - subH, boxW, subH);
-            ctx.strokeStyle = "#8d5924";
-            ctx.lineWidth = 0.8;
-            ctx.strokeRect(px - boxW / 2, py - 5 - subH, boxW, subH);
-
-            ctx.fillStyle = "#e2a567";
-            ctx.fillRect(px - boxW * 0.45, py - 5 - subH - subH, boxW * 0.90, subH);
-            ctx.strokeRect(px - boxW * 0.45, py - 5 - subH - subH, boxW * 0.90, subH);
-
-            // White Shipping Barcode Label
-            ctx.fillStyle = "#ffffff";
-            ctx.fillRect(px - boxW * 0.35, py - 5 - subH + 3, boxW * 0.25, 3.5);
-          } else {
-            // Single Large Master Carton
-            ctx.fillStyle = "#e2a567";
-            ctx.fillRect(px - boxW / 2, py - 5 - boxH, boxW, boxH);
-            ctx.strokeStyle = "#8d5924";
-            ctx.lineWidth = 0.8;
-            ctx.strokeRect(px - boxW / 2, py - 5 - boxH, boxW, boxH);
-
-            // White Shipping Barcode Label
-            ctx.fillStyle = "#ffffff";
-            ctx.fillRect(px - boxW * 0.30, py - 5 - boxH + 4, boxW * 0.32, 4);
-          }
-        }
-      }
-    };
-
-    drawRealisticAisleRacks(true);
-    drawRealisticAisleRacks(false);
-
-    // ─────────────────────────────────────────────────────────────
-    // 4. DYNAMIC OBSTACLE AHEAD: 3D FORKLIFT WITH AR BOUNDING BOX (Image 2)
-    // ─────────────────────────────────────────────────────────────
-    const fx = aisleCenterX + 36;
-    const fy = horizonY + 48;
-    const fw = 46;
-    const fh = 40;
-
-    // Forklift Body in Aisle
-    ctx.fillStyle = "#eab308";
-    safeRoundRect(ctx, fx - fw * 0.38, fy - fh * 0.70, fw * 0.76, fh * 0.70, 4);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
+    safeRoundRect(ctx, pillX, pillY, pillW, 26, 8);
     ctx.fill();
-    ctx.fillStyle = "#1e293b";
-    ctx.fillRect(fx - fw * 0.30, fy - fh * 0.65, fw * 0.60, fh * 0.35);
-
-    // Vertical Mast & Amber Roof Strobe
-    ctx.fillStyle = "#475569";
-    ctx.fillRect(fx - fw * 0.32, fy - fh * 0.95, fw * 0.12, fh * 0.95);
-    ctx.fillRect(fx + fw * 0.20, fy - fh * 0.95, fw * 0.12, fh * 0.95);
-
-    ctx.beginPath();
-    ctx.arc(fx, fy - fh * 0.75, 3.5, 0, Math.PI * 2);
-    ctx.fillStyle = "#f97316";
-    ctx.fill();
-
-    // 3D Augmented Reality (AR) Wireframe Bounding Box (Image 2 Reference)
-    ctx.strokeStyle = "#22c55e";
-    ctx.lineWidth = 1.4;
-    ctx.strokeRect(fx - fw / 2, fy - fh, fw, fh);
-    ctx.fillStyle = "rgba(34, 197, 94, 0.08)";
-    ctx.fillRect(fx - fw / 2, fy - fh, fw, fh);
-
-    // AR Label Header
-    ctx.fillStyle = "rgba(22, 101, 52, 0.85)";
-    safeRoundRect(ctx, fx - 28, fy - fh - 15, 56, 12, 2.5);
-    ctx.fill();
-    ctx.fillStyle = "#86efac";
-    ctx.font = "bold 7.5px 'JetBrains Mono', monospace";
-    ctx.textAlign = "center";
-    ctx.fillText("Forklift 01", fx, fy - fh - 6);
-
-    // ─────────────────────────────────────────────────────────────
-    // 5. NAVIGATION DESTINATION GOAL BEACON (Goal_01 - Image 2)
-    // ─────────────────────────────────────────────────────────────
-    const goalX = aisleCenterX - 22;
-    const goalY = horizonY + 38;
-
-    // Glowing Purple Ground Disk
-    ctx.beginPath();
-    ctx.ellipse(goalX, goalY + 6, 16, 7, 0, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(168, 85, 247, 0.35)";
-    ctx.fill();
-    ctx.strokeStyle = "#c084fc";
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-
-    // Floating AR Purple Target Marker
-    ctx.fillStyle = "rgba(147, 51, 234, 0.90)";
-    safeRoundRect(ctx, goalX - 22, goalY - 26, 44, 15, 3);
-    ctx.fill();
-    ctx.strokeStyle = "#e9d5ff";
+    ctx.strokeStyle = "rgba(17, 24, 39, 0.12)";
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "bold 8px 'JetBrains Mono', monospace";
-    ctx.textAlign = "center";
-    ctx.fillText("Goal_01", goalX, goalY - 16);
-
-    // ─────────────────────────────────────────────────────────────
-    // 6. ROUTE LIGHTING ON DARK FLOOR (Image 2 Glowing Green Laser Ribbon)
-    // ─────────────────────────────────────────────────────────────
-    const pathStartY = h - 95;
-    const pathStartX = aisleCenterX;
-    const cp1X = aisleCenterX - 30;
-    const cp1Y = (pathStartY + goalY) * 0.65;
-    const cp2X = aisleCenterX + 20;
-    const cp2Y = (pathStartY + goalY) * 0.40;
-
-    // A. Soft Ambient Green Floor Light Emission
+    // Cobalt status dot inside HUD pill
     ctx.beginPath();
-    ctx.moveTo(pathStartX, pathStartY);
-    ctx.bezierCurveTo(cp1X, cp1Y, cp2X, cp2Y, goalX, goalY);
-    ctx.strokeStyle = "rgba(34, 197, 94, 0.35)";
-    ctx.lineWidth = 12.0;
+    ctx.arc(pillX + 14, pillY + 13, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = "#1d4ed8";
+    ctx.fill();
+
+    ctx.fillStyle = "#111827";
+    ctx.textAlign = "left";
+    ctx.fillText(hudText, pillX + 24, pillY + 16.5);
+
+    // 2. Facility Overview Minimap (Bottom-Right)
+    const mmW = 148;
+    const mmH = 102;
+    const mmX = w - mmW - 16;
+    const mmY = h - mmH - 16;
+
+    ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
+    safeRoundRect(ctx, mmX, mmY, mmW, mmH, 8);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(17, 24, 39, 0.12)";
+    ctx.lineWidth = 1;
     ctx.stroke();
 
-    // B. Core Sharp Luminous Laser Ribbon
-    ctx.beginPath();
-    ctx.moveTo(pathStartX, pathStartY);
-    ctx.bezierCurveTo(cp1X, cp1Y, cp2X, cp2Y, goalX, goalY);
-    ctx.strokeStyle = "#22c55e";
-    ctx.lineWidth = 2.8;
-    ctx.stroke();
+    ctx.fillStyle = "#4b5565";
+    ctx.font = "600 9px 'IBM Plex Sans', sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText(`Facility radar · ${robotLabel}`, mmX + 9, mmY + 14);
 
-    // C. Circular Glowing Waypoint Nodes along the Path (• ➔ • ➔ •)
-    const wpSteps = 7;
-    for (let i = 1; i <= wpSteps; i++) {
-      const t = i / (wpSteps + 1);
-      const invT = 1 - t;
-      const wx = invT * invT * invT * pathStartX + 3 * invT * invT * t * cp1X + 3 * invT * t * t * cp2X + t * t * t * goalX;
-      const wy = invT * invT * invT * pathStartY + 3 * invT * invT * t * cp1Y + 3 * invT * t * t * cp2Y + t * t * t * goalY;
+    const padX = mmX + 9;
+    const padY = mmY + 20;
+    const mapW = mmW - 18;
+    const mapH = mmH - 28;
+    ctx.fillStyle = "#f5f7fa";
+    ctx.fillRect(padX, padY, mapW, mapH);
+    ctx.strokeStyle = "rgba(17, 24, 39, 0.08)";
+    ctx.strokeRect(padX, padY, mapW, mapH);
 
+    const toMm = (px: number, py: number) => ({
+      x: padX + Math.max(0, Math.min(1, px)) * mapW,
+      y: padY + Math.max(0, Math.min(1, py)) * mapH,
+    });
+
+    racks.forEach((rk) => {
+      const tl = toMm(rk.cx_norm - rk.w_norm * 0.5, rk.cy_norm - rk.h_norm * 0.5);
+      const br = toMm(rk.cx_norm + rk.w_norm * 0.5, rk.cy_norm + rk.h_norm * 0.5);
+      ctx.fillStyle = "#cbd5e1";
+      ctx.fillRect(tl.x, tl.y, Math.max(2, br.x - tl.x), Math.max(2, br.y - tl.y));
+    });
+
+    if (destTarget) {
+      const gPt = toMm(destTarget.position.x, destTarget.position.y);
       ctx.beginPath();
-      ctx.arc(wx, wy, 3.5 + (1 - t) * 1.5, 0, Math.PI * 2);
-      ctx.fillStyle = "#86efac";
+      ctx.arc(gPt.x, gPt.y, 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = "#16a34a";
       ctx.fill();
-      ctx.strokeStyle = "#15803d";
-      ctx.lineWidth = 1.0;
-      ctx.stroke();
     }
 
-    // D. Holographic Circular Blue Sensor Discs on Floor (Image 2 Reference)
-    const blueNodePositions = [
-      { x: aisleCenterX - 45, y: horizonY + 80 },
-      { x: aisleCenterX + 55, y: horizonY + 115 },
-      { x: aisleCenterX - 20, y: horizonY + 140 },
-    ];
-    blueNodePositions.forEach((bp) => {
+    agents.forEach((a, idx) => {
+      const ap = this.smoothPositions[a.id] || a.position;
+      const mPt = toMm(ap.x, ap.y);
       ctx.beginPath();
-      ctx.ellipse(bp.x, bp.y, 11, 5, 0, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(6, 182, 212, 0.40)";
-      ctx.fill();
-      ctx.strokeStyle = "#38bdf8";
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(bp.x, bp.y, 2.2, 0, Math.PI * 2);
-      ctx.fillStyle = "#ffffff";
+      ctx.arc(mPt.x, mPt.y, a.id === ego.id ? 3.8 : 2.3, 0, Math.PI * 2);
+      ctx.fillStyle = a.id === ego.id ? "#1d4ed8" : AGENT_THEMES[idx % AGENT_THEMES.length].primary;
       ctx.fill();
     });
 
-    // ─────────────────────────────────────────────────────────────
-    // 7. CYAN / ELECTRIC BLUE LIDAR RAY SCAN FAN (Image 2 Reference)
-    // ─────────────────────────────────────────────────────────────
-    const lidarOriginX = aisleCenterX;
-    const lidarOriginY = h - 130;
-    const numLidarRays = 36;
-    const lidarArc = Math.PI * 0.75;
-    const baseScanAngle = -Math.PI / 2;
-
-    for (let r = 0; r < numLidarRays; r++) {
-      const angle = baseScanAngle - lidarArc / 2 + (r / (numLidarRays - 1)) * lidarArc;
-      const scanDist = 140 + Math.sin(r * 0.4 + this.animTick * 0.1) * 18 + (Math.abs(r - numLidarRays / 2) > 10 ? 45 : 90);
-      const rayEndX = lidarOriginX + Math.cos(angle) * scanDist * 1.4;
-      const rayEndY = lidarOriginY + Math.sin(angle) * scanDist * 0.68;
-
-      ctx.beginPath();
-      ctx.moveTo(lidarOriginX, lidarOriginY);
-      ctx.lineTo(rayEndX, rayEndY);
-      ctx.strokeStyle = "rgba(6, 182, 212, 0.40)";
-      ctx.lineWidth = 1.0;
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(rayEndX, rayEndY, 1.8, 0, Math.PI * 2);
-      ctx.fillStyle = "#38bdf8";
-      ctx.fill();
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // 8. FOREGROUND AMR ROBOT MODEL (Selected Robot - Image 2 Style)
-    // ─────────────────────────────────────────────────────────────
-    const rX = aisleCenterX;
-    const rY = h - 90;
-    const rW = 96;
-    const rH = 62;
-
-    // Soft Ambient Floor Shadow Under Robot
+    const egoMm = toMm(egoPos.x, egoPos.y);
     ctx.beginPath();
-    ctx.ellipse(rX, rY + 12, rW * 0.60, 16, 0, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
-    ctx.fill();
-
-    // Dark Graphite Lower Bumper Base
-    ctx.fillStyle = "#1e293b";
-    safeRoundRect(ctx, rX - rW / 2, rY - 12, rW, 26, 8);
-    ctx.fill();
-    ctx.strokeStyle = "#334155";
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-
-    // Dual Red LED Rear Brake Lights
-    ctx.fillStyle = "#ef4444";
-    ctx.fillRect(rX - rW / 2 + 10, rY - 4, 14, 5);
-    ctx.fillRect(rX + rW / 2 - 24, rY - 4, 14, 5);
-
-    // Green Active Navigation Safety Lamp
-    ctx.fillStyle = "#10b981";
-    ctx.fillRect(rX - 6, rY + 2, 12, 4);
-
-    // Crisp White Aerodynamic Shell with Shading
-    const shellGrad = ctx.createLinearGradient(0, rY - rH, 0, rY);
-    shellGrad.addColorStop(0, "#ffffff");
-    shellGrad.addColorStop(0.7, "#f1f5f9");
-    shellGrad.addColorStop(1, "#cbd5e1");
-    ctx.fillStyle = shellGrad;
-    safeRoundRect(ctx, rX - rW * 0.44, rY - rH, rW * 0.88, rH - 10, 8);
-    ctx.fill();
-    ctx.strokeStyle = "#94a3b8";
-    ctx.lineWidth = 1.0;
-    ctx.stroke();
-
-    // Rear Digital Telemetry Display (Showing active robot ID)
-    ctx.fillStyle = "#0f172a";
-    safeRoundRect(ctx, rX - rW * 0.36, rY - rH + 12, rW * 0.72, 18, 4);
-    ctx.fill();
-    ctx.strokeStyle = theme.primary;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    ctx.fillStyle = theme.primary;
-    ctx.font = "bold 9px 'JetBrains Mono', monospace";
-    ctx.textAlign = "center";
-    ctx.fillText(`${robotName} · ACTIVE`, rX, rY - rH + 24);
-
-    // Rotating Top LiDAR Puck with Spinning Aperture
-    const puckX = rX;
-    const puckY = rY - rH - 9;
-    ctx.fillStyle = "#0f172a";
-    safeRoundRect(ctx, puckX - 12, puckY, 24, 14, 4);
-    ctx.fill();
-    ctx.strokeStyle = "#38bdf8";
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    const lidarAngle = (this.animTick * 0.22) % (Math.PI * 2);
-    ctx.beginPath();
-    ctx.arc(puckX, puckY + 6, 5, 0, Math.PI * 2);
-    ctx.fillStyle = "#0284c7";
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.moveTo(puckX, puckY + 6);
-    ctx.lineTo(puckX + Math.cos(lidarAngle) * 9, puckY + 6 + Math.sin(lidarAngle) * 9);
-    ctx.strokeStyle = "#67e8f9";
+    ctx.moveTo(egoMm.x, egoMm.y);
+    ctx.lineTo(egoMm.x + Math.cos(egoPos.heading) * 10, egoMm.y + Math.sin(egoPos.heading) * 10);
+    ctx.strokeStyle = "#1d4ed8";
     ctx.lineWidth = 1.6;
     ctx.stroke();
-
-    // ─────────────────────────────────────────────────────────────
-    // 9. NVIDIA ISAAC SIM UI OVERLAYS & RADAR MINIMAP (Image 2)
-    // ─────────────────────────────────────────────────────────────
-    ctx.fillStyle = "rgba(10, 13, 18, 0.94)";
-    ctx.fillRect(0, 0, w, 32);
-    ctx.strokeStyle = "#1e2634";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, 32);
-    ctx.lineTo(w, 32);
-    ctx.stroke();
-
-    ctx.fillStyle = "#10b981";
-    ctx.beginPath();
-    ctx.arc(14, 16, 4, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = "#e2e8f0";
-    ctx.font = "bold 10px 'JetBrains Mono', monospace";
-    ctx.textAlign = "left";
-    ctx.fillText("Simulation", 24, 20);
-
-    ctx.fillStyle = "#64748b";
-    ctx.font = "9.5px 'JetBrains Mono', monospace";
-    ctx.fillText("Scene   Navigation   Sensors   Behavior   Diagnostics", 110, 20);
-
-    ctx.fillStyle = "#10b981";
-    ctx.textAlign = "right";
-    ctx.font = "bold 9.5px 'JetBrains Mono', monospace";
-    ctx.fillText("● RTX - Real Time · 60.1 FPS · Autonomous Navigating", w - 14, 20);
-
-    // Bottom-Right 2D Facility Radar Minimap
-    const mmW = 115;
-    const mmH = 70;
-    const mmX = w - mmW - 14;
-    const mmY = h - mmH - 14;
-
-    ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
-    safeRoundRect(ctx, mmX, mmY, mmW, mmH, 4);
-    ctx.fill();
-    ctx.strokeStyle = "#334155";
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    ctx.fillStyle = "#64748b";
-    ctx.font = "bold 7px 'JetBrains Mono', monospace";
-    ctx.textAlign = "left";
-    ctx.fillText("FACILITY RADAR", mmX + 6, mmY + 11);
-
-    ctx.fillStyle = "rgba(51, 65, 85, 0.30)";
-    ctx.fillRect(mmX + 6, mmY + 15, mmW - 12, mmH - 20);
-
-    // Active AMR on Minimap
-    ctx.beginPath();
-    ctx.arc(mmX + 32, mmY + 48, 3, 0, Math.PI * 2);
-    ctx.fillStyle = "#38bdf8";
-    ctx.fill();
-
-    // Goal on Minimap
-    ctx.beginPath();
-    ctx.arc(mmX + 85, mmY + 34, 3, 0, Math.PI * 2);
-    ctx.fillStyle = "#c084fc";
-    ctx.fill();
-
-    // 10. Clickable Return Button (Facility Overview)
-    ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
-    safeRoundRect(ctx, 14, h - 38, 180, 24, 4);
-    ctx.fill();
-    ctx.strokeStyle = "#38bdf8";
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    ctx.fillStyle = "#38bdf8";
-    ctx.font = "bold 9px 'JetBrains Mono', monospace";
-    ctx.textAlign = "left";
-    ctx.fillText("← Return to Facility Overview", 22, h - 22);
   }
 
   /**
-   * Handles user click on canvas to select an AMR or click HUD buttons
+   * Handles user click on canvas to select an AMR
    */
   public handleCanvasClick(
     clientX: number,

@@ -1,14 +1,6 @@
 "use client";
 
-import {
-  Battery,
-  Compass,
-  Box,
-  Radio,
-  Navigation,
-  ShieldAlert,
-  Clock,
-} from "lucide-react";
+import { Battery, Box, Clock, Compass, Navigation, Radio, ShieldAlert } from "lucide-react";
 import { AgentData } from "@/types";
 
 interface RobotInspectorProps {
@@ -39,10 +31,10 @@ export function RobotInspector({
 
   const mission = agent?.mission;
   const orderId = mission?.order_id ?? "--";
-  const taskPhase = mission?.phase ?? "IDLE";
+  const taskPhase = mission?.phase ?? "Idle";
   const targetStation = mission?.cargo_loaded
-    ? (mission as any)?.delivery_station_id ?? "DOCK"
-    : (mission as any)?.pickup_station_id ?? "RACK";
+    ? (mission as any)?.delivery_station_id ?? "Dock"
+    : (mission as any)?.pickup_station_id ?? "Rack";
 
   const r2c = agent?.r2c;
   const gateProb = r2c?.gate_prob ?? (isTransmitting ? 1.0 : 0.0);
@@ -58,35 +50,35 @@ export function RobotInspector({
 
   if (fleetIds.length === 0 || !agent) {
     return (
-      <aside className="w-full h-full bg-white flex flex-col items-center justify-center p-6 text-center text-slate-500">
-        <Radio className="w-7 h-7 text-slate-300 mb-2" />
-        <p className="text-xs font-semibold text-slate-700">Awaiting Telemetry</p>
-        <p className="text-[11px] text-slate-400 mt-1">
-          Start or connect to the backend simulation stream to inspect active AMR kinematics, tasks, and R2C-MAPPO link metrics.
+      <aside className="w-full h-full bg-white flex flex-col items-center justify-center p-6 text-center text-[#6b7487]">
+        <Radio className="w-5 h-5 text-[#6b7487] mb-2" strokeWidth={1.5} />
+        <p className="text-[13px] font-medium text-[#111827]">Awaiting telemetry</p>
+        <p className="text-[12px] text-[#6b7487] mt-1 leading-relaxed">
+          Connect the simulation stream to inspect unit kinematics, active missions, and R2C-MAPPO link metrics.
         </p>
       </aside>
     );
   }
 
   return (
-    <aside className="w-full h-full bg-white flex flex-col select-none text-slate-800 overflow-y-auto">
-      <div className="p-4 border-b border-slate-200/80 flex items-center justify-between bg-white">
-        <div className="flex items-center gap-2.5">
-          <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shadow-xs" />
-          <span className="text-sm font-semibold text-slate-900 tracking-tight">
-            {robotName} Telemetry
+    <aside className="w-full h-full bg-white flex flex-col select-none text-[#111827] overflow-y-auto">
+      <div className="h-12 px-4 border-b border-[rgba(17,24,39,0.08)] flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2">
+          <span className="w-2 h-2 rounded-full bg-[#16a34a]" />
+          <span className="text-[14px] font-medium text-[#111827] font-mono-data">
+            {robotName}
           </span>
         </div>
-        <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-medium border border-emerald-200/80 shadow-xs">
+        <span className="text-[12px] text-[#6b7487] font-mono-data">
           Autonomous
         </span>
       </div>
 
-      {/* Variable Fleet Unit Selector */}
-      <div className="p-3.5 border-b border-slate-200/80 bg-slate-50/50">
-        <div className="text-[11px] font-medium text-slate-500 mb-2 flex items-center justify-between">
-          <span>Active Fleet ({fleetIds.length} Units)</span>
-          <span className="text-blue-700 font-semibold">{robotName}</span>
+      {/* Fleet Selector */}
+      <div className="p-4 border-b border-[rgba(17,24,39,0.08)] bg-[#f5f7fa]">
+        <div className="text-[12px] text-[#6b7487] mb-2 flex items-center justify-between">
+          <span>Active fleet ({fleetIds.length})</span>
+          <span className="font-mono-data text-[#1d4ed8] font-medium">{robotName}</span>
         </div>
         <div className="grid grid-cols-4 gap-1.5">
           {fleetIds.map((id, idx) => {
@@ -95,140 +87,144 @@ export function RobotInspector({
               <button
                 key={id}
                 onClick={() => onSelectRobot && onSelectRobot(id)}
-                className={`py-1.5 text-xs font-medium rounded-xl border transition-all ${
+                className={`h-8 text-[12px] font-mono-data rounded-[6px] border transition-colors duration-150 ${
                   isSelected
-                    ? "bg-blue-600 text-white border-blue-600 shadow-xs font-semibold"
-                    : "bg-white text-slate-700 border-slate-200/80 hover:bg-slate-100 hover:text-slate-900"
+                    ? "bg-[#111827] text-white border-[#111827] font-medium"
+                    : "bg-white text-[#4b5565] border-[rgba(17,24,39,0.1)] hover:text-[#111827] hover:bg-[#eceff4]"
                 }`}
               >
-                AMR-{String(idx + 1).padStart(2, "0")}
+                {String(idx + 1).padStart(2, "0")}
               </button>
             );
           })}
         </div>
       </div>
 
-      <div className="p-4 space-y-3.5 text-xs">
-        <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200/70 space-y-2.5 shadow-xs">
+      <div className="p-4 space-y-4 text-[13px]">
+        {/* Energy */}
+        <div className="p-3 rounded-[8px] border border-[rgba(17,24,39,0.08)] space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-slate-700 font-medium flex items-center gap-1.5">
-              <Battery className="w-4 h-4 text-emerald-600" />
-              <span>Battery Pack</span>
+            <span className="text-[#4b5565] flex items-center gap-2">
+              <Battery className="w-4 h-4 text-[#6b7487]" strokeWidth={1.5} />
+              <span>Battery charge</span>
             </span>
-            <span className="font-semibold text-emerald-700">{batteryPct}%</span>
+            <span className="font-mono-data font-medium text-[#111827]">{batteryPct}%</span>
           </div>
-          <div className="w-full bg-slate-200/80 h-2 rounded-full overflow-hidden">
+          <div className="w-full bg-[#eceff4] h-1.5 rounded-[4px] overflow-hidden">
             <div
-              className={`h-full rounded-full transition-all duration-300 ${
-                batteryPct > 40 ? "bg-emerald-500" : batteryPct > 20 ? "bg-amber-500" : "bg-red-500"
+              className={`h-full rounded-[4px] transition-colors duration-150 ${
+                batteryPct > 40 ? "bg-[#16a34a]" : batteryPct > 20 ? "bg-[#d97706]" : "bg-[#dc2626]"
               }`}
               style={{ width: `${batteryPct}%` }}
             />
           </div>
         </div>
 
-        <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200/70 space-y-2.5 shadow-xs">
-          <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
-            <Navigation className="w-3.5 h-3.5 text-blue-600" />
-            <span>Kinematics &amp; Position</span>
+        {/* Kinematics */}
+        <div className="p-3 rounded-[8px] border border-[rgba(17,24,39,0.08)] space-y-2.5">
+          <div className="text-[13px] font-medium text-[#111827] flex items-center gap-2">
+            <Navigation className="w-4 h-4 text-[#6b7487]" strokeWidth={1.5} />
+            <span>Kinematics</span>
           </div>
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            <div className="bg-white p-2.5 rounded-xl border border-slate-200/70 shadow-xs">
-              <span className="text-slate-400 block text-[10px] font-medium">WORLD COORDS</span>
-              <span className="font-semibold text-slate-900 mt-0.5 block">
-                {posX}, {posY}
-              </span>
+          <div className="divide-y divide-[rgba(17,24,39,0.06)] text-[12px]">
+            <div className="flex items-center justify-between py-1.5">
+              <span className="text-[#6b7487]">World coordinates</span>
+              <span className="font-mono-data text-[#111827]">{posX}, {posY}</span>
             </div>
-            <div className="bg-white p-2.5 rounded-xl border border-slate-200/70 shadow-xs">
-              <span className="text-slate-400 block text-[10px] font-medium">SPEED</span>
-              <span className="font-semibold text-slate-900 mt-0.5 block">
-                {speedVal} u/step
-              </span>
+            <div className="flex items-center justify-between py-1.5">
+              <span className="text-[#6b7487]">Linear speed</span>
+              <span className="font-mono-data text-[#111827]">{speedVal} u/step</span>
             </div>
-            <div className="bg-white p-2.5 rounded-xl border border-slate-200/70 col-span-2 flex items-center justify-between shadow-xs">
-              <span className="text-slate-500 text-[11px] flex items-center gap-1">
-                <Compass className="w-3.5 h-3.5 text-blue-600" /> Heading Angle
+            <div className="flex items-center justify-between py-1.5">
+              <span className="text-[#6b7487] flex items-center gap-1.5">
+                <Compass className="w-3.5 h-3.5 text-[#6b7487]" strokeWidth={1.5} />
+                Heading
               </span>
-              <span className="font-semibold text-slate-900">{headingDeg}°</span>
+              <span className="font-mono-data text-[#111827]">{headingDeg} deg</span>
             </div>
           </div>
         </div>
 
-        <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200/70 space-y-2.5 shadow-xs">
-          <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
-            <Box className="w-3.5 h-3.5 text-amber-600" />
-            <span>Active Logistics Mission</span>
+        {/* Mission */}
+        <div className="p-3 rounded-[8px] border border-[rgba(17,24,39,0.08)] space-y-2">
+          <div className="text-[13px] font-medium text-[#111827] flex items-center gap-2">
+            <Box className="w-4 h-4 text-[#6b7487]" strokeWidth={1.5} />
+            <span>Mission allocation</span>
           </div>
-          <div className="space-y-2 text-xs">
-            <div className="flex justify-between py-1 border-b border-slate-200/60">
-              <span className="text-slate-500">Order Reference:</span>
-              <span className="font-semibold text-slate-900">#{orderId}</span>
+          <div className="divide-y divide-[rgba(17,24,39,0.06)] text-[12px]">
+            <div className="flex justify-between py-1.5">
+              <span className="text-[#6b7487]">Order reference</span>
+              <span className="font-mono-data text-[#111827]">#{orderId}</span>
             </div>
-            <div className="flex justify-between py-1 border-b border-slate-200/60">
-              <span className="text-slate-500">Target Station:</span>
-              <span className="font-semibold text-blue-700 uppercase">{targetStation}</span>
+            <div className="flex justify-between py-1.5">
+              <span className="text-[#6b7487]">Target station</span>
+              <span className="font-mono-data text-[#1d4ed8]">{targetStation}</span>
             </div>
-            <div className="flex justify-between py-1 border-b border-slate-200/60">
-              <span className="text-slate-500">Fulfillment Phase:</span>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-50 text-amber-800 border border-amber-200/80">
-                {taskPhase}
-              </span>
+            <div className="flex justify-between py-1.5">
+              <span className="text-[#6b7487]">Phase</span>
+              <span className="font-mono-data text-[#111827]">{taskPhase}</span>
             </div>
-            <div className="flex justify-between py-1">
-              <span className="text-slate-500">Top-Deck Cargo:</span>
-              <span className="font-medium text-slate-800">
-                {cargoLoaded ? "Loaded Carton" : "Empty Platform"}
+            <div className="flex justify-between py-1.5">
+              <span className="text-[#6b7487]">Deck payload</span>
+              <span className="text-[#4b5565]">
+                {cargoLoaded ? "Loaded carton" : "Empty"}
               </span>
             </div>
           </div>
         </div>
 
-        {/* R2C-MAPPO Communication, Risk & AoI Telemetry */}
-        <div className="p-4 rounded-2xl bg-blue-50/40 border border-blue-200/60 space-y-2.5 shadow-xs">
-          <div className="text-xs font-semibold text-blue-900 flex items-center gap-1.5">
-            <Radio className="w-3.5 h-3.5 text-blue-600" />
-            <span>R2C-MAPPO Link &amp; AoI State</span>
+        {/* R2C-MAPPO Link & AoI State */}
+        <div className="p-3 rounded-[8px] border border-[rgba(17,24,39,0.08)] bg-[#f5f7fa] space-y-2.5">
+          <div className="text-[13px] font-medium text-[#111827] flex items-center gap-2">
+            <Radio className="w-4 h-4 text-[#1d4ed8]" strokeWidth={1.5} />
+            <span>R2C-MAPPO link & AoI</span>
           </div>
 
-          <div className="space-y-2 text-xs">
-            <div className="p-2.5 rounded-xl bg-white border border-blue-200/60 shadow-xs">
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-500 font-medium">Trigger Probability</span>
-                <span className="text-blue-700 font-semibold">p = {gateProb.toFixed(2)}</span>
-              </div>
-              <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-blue-600 rounded-full transition-all"
-                  style={{ width: `${Math.round(gateProb * 100)}%` }}
-                />
-              </div>
+          <div className="p-2.5 rounded-[6px] bg-white border border-[rgba(17,24,39,0.08)]">
+            <div className="flex justify-between text-[12px] mb-1.5">
+              <span className="text-[#6b7487]">Trigger probability</span>
+              <span className="font-mono-data font-medium text-[#1d4ed8]">
+                {gateProb.toFixed(2)}
+              </span>
             </div>
+            <div className="w-full bg-[#eceff4] h-1.5 rounded-[4px] overflow-hidden">
+              <div
+                className="h-full bg-[#1d4ed8] rounded-[4px]"
+                style={{ width: `${Math.round(gateProb * 100)}%` }}
+              />
+            </div>
+          </div>
 
-            <div className="flex justify-between py-1 border-b border-blue-200/40">
-              <span className="text-slate-600 flex items-center gap-1">
-                <ShieldAlert className="w-3 h-3 text-amber-600" /> Interaction Risk:
+          <div className="divide-y divide-[rgba(17,24,39,0.06)] text-[12px]">
+            <div className="flex justify-between py-1.5">
+              <span className="text-[#6b7487] flex items-center gap-1.5">
+                <ShieldAlert className="w-3.5 h-3.5 text-[#6b7487]" strokeWidth={1.5} />
+                Interaction risk
               </span>
-              <span className="font-semibold text-slate-900">{riskScore.toFixed(3)}</span>
+              <span className="font-mono-data text-[#111827]">{riskScore.toFixed(3)}</span>
             </div>
-            <div className="flex justify-between py-1 border-b border-blue-200/40">
-              <span className="text-slate-600">Selected Recipients (K):</span>
-              <span className="font-semibold text-blue-700">
-                {isTransmitting ? `${kSelected} (${agent?.communication?.recipients?.join(", ")})` : "0 (Silent)"}
+            <div className="flex justify-between py-1.5">
+              <span className="text-[#6b7487]">Recipients (K)</span>
+              <span className="font-mono-data text-[#1d4ed8]">
+                {isTransmitting ? `${kSelected} (${agent?.communication?.recipients?.join(", ")})` : "0 (silent)"}
               </span>
             </div>
-            <div className="flex justify-between py-1 border-b border-blue-200/40">
-              <span className="text-slate-600 flex items-center gap-1">
-                <Clock className="w-3 h-3 text-blue-600" /> Mean Cache AoI:
+            <div className="flex justify-between py-1.5">
+              <span className="text-[#6b7487] flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-[#6b7487]" strokeWidth={1.5} />
+                Mean cache AoI
               </span>
-              <span className="font-semibold text-slate-900">{meanAoiMs.toFixed(0)} ms (σ={meanUnc.toFixed(2)})</span>
+              <span className="font-mono-data text-[#111827]">
+                {meanAoiMs.toFixed(0)} ms (σ={meanUnc.toFixed(2)})
+              </span>
             </div>
-            <div className="flex justify-between py-1 border-b border-blue-200/40">
-              <span className="text-slate-600">Causal Link Reliability:</span>
-              <span className="font-semibold text-emerald-700">{(meanRel * 100).toFixed(1)}%</span>
+            <div className="flex justify-between py-1.5">
+              <span className="text-[#6b7487]">Causal reliability</span>
+              <span className="font-mono-data text-[#16a34a]">{(meanRel * 100).toFixed(1)}%</span>
             </div>
-            <div className="flex justify-between py-1">
-              <span className="text-slate-600">Step Collisions:</span>
-              <span className={`font-semibold ${totalAgentColls > 0 ? "text-red-600" : "text-emerald-700"}`}>
+            <div className="flex justify-between py-1.5">
+              <span className="text-[#6b7487]">Step collisions</span>
+              <span className={`font-mono-data ${totalAgentColls > 0 ? "text-[#dc2626]" : "text-[#16a34a]"}`}>
                 {totalAgentColls}
               </span>
             </div>

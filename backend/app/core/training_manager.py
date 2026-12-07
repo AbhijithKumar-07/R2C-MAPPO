@@ -149,7 +149,7 @@ class TrainingManager:
             num_agents = req.num_agents
 
             # Instantiate algorithm
-            if req.algorithm == "comm_mappo":
+            if req.algorithm in ("r2c_mappo", "comm_mappo"):
                 model = CommunicationAwareMAPPO(
                     num_agents=num_agents,
                     obs_dim=obs_dim,
@@ -192,7 +192,7 @@ class TrainingManager:
                     global_state = env.state()
                     delta_obs = {a: infos[a]["delta_obs"] for a in env.possible_agents}
 
-                    if req.algorithm == "comm_mappo" and hasattr(model, "select_actions"):
+                    if req.algorithm in ("r2c_mappo", "comm_mappo") and hasattr(model, "select_actions"):
                         action_out = model.select_actions(obs, delta_obs=delta_obs, state=global_state)
                         actions = action_out["actions"]
                         comm_decisions = action_out["comm_decisions"]
@@ -235,11 +235,11 @@ class TrainingManager:
                 # Compute GAE and run training update (bootstrap terminal value when truncated)
                 losses = {"actor_loss": 0.0, "critic_loss": 0.0, "gate_loss": 0.0, "entropy": 0.0}
                 if hasattr(model, "train_step") and buffer.step > 0:
-                    if hasattr(model, "select_actions") and req.algorithm in ("comm_mappo", "mappo", "ippo"):
+                    if hasattr(model, "select_actions") and req.algorithm in ("r2c_mappo", "comm_mappo", "mappo", "ippo"):
                         boot_state = env.state()
                         boot_out = (
                             model.select_actions(obs, state=boot_state)
-                            if req.algorithm in ("comm_mappo", "mappo")
+                            if req.algorithm in ("r2c_mappo", "comm_mappo", "mappo")
                             else model.select_actions(obs)
                         )
                         next_val = np.array([boot_out["values"][a] for a in env.possible_agents], dtype=np.float32)

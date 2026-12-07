@@ -10,6 +10,8 @@ export interface AgentData {
   velocity: [number, number];
   heading?: number;
   lidar?: number[];
+  lidar_range_norm?: number;
+  planned_path?: Position[];
   battery?: number;
   cargo_loaded?: boolean;
   assigned_target?: number;
@@ -129,6 +131,7 @@ export interface CommLinkData {
   status?: string;
   latency_ms?: number;
   link_reliability?: number;
+  age_steps?: number;
 }
 
 export interface FloorBoundsData {
@@ -205,6 +208,7 @@ export interface SimulationState {
   loaded_model_metadata?: Record<string, any> | null;
   layout_seed?: number;
   layout_preset?: string;
+  channel_mode?: string;
   num_agents: number;
   total_collisions: number;
   total_messages: number;

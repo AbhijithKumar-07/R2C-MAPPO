@@ -24,11 +24,7 @@ export const useSimulationStore = create<SimulationStoreState>((set) => ({
   activeAlgorithm: "r2c_mappo_v3_1",
   speed: 1.0,
   setState: (state) => set({ state }),
-  setLatestFrame: (frame) =>
-    set((prev) => ({
-      latestFrame: frame,
-      frameHistory: [...prev.frameHistory.slice(-50), frame],
-    })),
+  setLatestFrame: (frame) => set({ latestFrame: frame }),
   setIsConnected: (isConnected) => set({ isConnected }),
   setActiveAlgorithm: (activeAlgorithm) => set({ activeAlgorithm }),
   setSpeed: (speed) => set({ speed }),

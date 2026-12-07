@@ -98,6 +98,7 @@ class RobotState:
     step_reward: float = 0.0
     last_obs: Optional[np.ndarray] = None
     lidar: np.ndarray = field(default_factory=lambda: np.ones(8, dtype=np.float32))
+    planned_waypoints: List[np.ndarray] = field(default_factory=list)
 
 
 class WarehouseEnv:
@@ -601,6 +602,14 @@ class WarehouseEnv:
                     blocked_boxes=closure_blocks,
                     margin=rob.radius * 0.5,
                 )
+            # Visual path strictly excludes rack & closure intersections without altering RL obs computation
+            vis_waypoints = self.layout.nav_graph.shortest_waypoints(
+                rob.pos,
+                goal_pos,
+                blocked_boxes=list(self.layout.racks) + closure_blocks,
+                margin=rob.radius * 0.25,
+            )
+            rob.planned_waypoints = [np.asarray(wp, dtype=np.float32).copy() for wp in vis_waypoints]
             if len(waypoints) > 1:
                 d0 = float(np.linalg.norm(waypoints[0] - rob.pos))
                 seg = waypoints[1] - waypoints[0]
@@ -785,6 +794,8 @@ class WarehouseEnv:
                     "heading": float(rob.heading),
                     "speed": float(np.linalg.norm(rob.vel)),
                     "lidar": rob.lidar.tolist(),
+                    "lidar_range_norm": float(self.config.lidar_range * scale),
+                    "planned_path": [to_norm(wp) for wp in rob.planned_waypoints],
                     "battery": float(rob.battery),
                     "cargo_loaded": order.cargo_loaded,
                     "radius": float(rob.radius * scale),
@@ -888,6 +899,7 @@ class WarehouseEnv:
             "layout_preset": self.layout.preset,
             "warehouse_width": self.layout.width,
             "warehouse_height": self.layout.height,
+            "lidar_range_norm": float(self.config.lidar_range * scale),
             "floor_bounds": floor_bounds,
             "racks": racks_data,
             "aisles": aisles_data,

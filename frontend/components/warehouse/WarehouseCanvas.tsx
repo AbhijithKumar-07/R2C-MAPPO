@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { WarehouseRenderer, RenderOptions } from "./WarehouseRenderer";
 import { CameraMode } from "./IsometricMath";
 import { AgentData, TargetData, ObstacleData, CommLinkData, RackData, AisleData, FloorBoundsData } from "@/types";
-import { ZoomIn, ZoomOut, Maximize2, Move } from "lucide-react";
+import { ZoomIn, ZoomOut, Maximize2 } from "lucide-react";
 
 interface WarehouseCanvasProps {
   agents?: AgentData[];
@@ -238,7 +238,7 @@ export function WarehouseCanvas({
   return (
     <div
       ref={containerRef}
-      className="w-full h-full relative overflow-hidden bg-slate-100 flex items-center justify-center select-none"
+      className="w-full h-full relative overflow-hidden bg-ink-canvas flex items-center justify-center select-none"
     >
       <canvas
         ref={canvasRef}
@@ -249,37 +249,39 @@ export function WarehouseCanvas({
         className="w-full h-full cursor-grab active:cursor-grabbing outline-none"
       />
 
-      {/* Floating Canvas Navigation & Zoom Controller (Top-Right) */}
-      {/* Floating Canvas Controls (Top-Right) */}
-      <div className="absolute top-3 right-3 bg-white/95 backdrop-blur-md border border-slate-200 rounded-lg p-1.5 flex items-center gap-1.5 shadow-sm z-20 text-slate-700">
-        <span className="text-[11px] font-mono px-1.5 text-slate-700 font-semibold min-w-[42px] text-center">
+      {/* Floating Canvas Navigation & Zoom Controller */}
+      <div
+        className="absolute top-3 right-3 bg-ink-surface rounded-[6px] p-1 flex items-center gap-1 z-20 text-ink-secondary shadow-[0_1px_2px_rgba(17,24,39,0.06)]"
+        style={{ border: "1px solid var(--border-hairline)" }}
+      >
+        <span className="text-[11px] font-mono tabular-nums px-1.5 text-ink-primary font-medium min-w-[42px] text-center">
           {zoomLevel}%
         </span>
 
         <button
           onClick={handleZoomIn}
-          className="p-1 rounded hover:bg-slate-100 hover:text-blue-600 transition-colors"
-          title="Zoom In (+)"
+          className="p-1 rounded-[4px] hover:bg-ink-raised hover:text-ink-accent transition-colors"
+          title="Zoom in"
         >
-          <ZoomIn className="w-3.5 h-3.5" />
+          <ZoomIn className="w-3.5 h-3.5" strokeWidth={1.5} />
         </button>
 
         <button
           onClick={handleZoomOut}
-          className="p-1 rounded hover:bg-slate-100 hover:text-blue-600 transition-colors"
-          title="Zoom Out (-)"
+          className="p-1 rounded-[4px] hover:bg-ink-raised hover:text-ink-accent transition-colors"
+          title="Zoom out"
         >
-          <ZoomOut className="w-3.5 h-3.5" />
+          <ZoomOut className="w-3.5 h-3.5" strokeWidth={1.5} />
         </button>
 
-        <div className="w-[1px] h-3.5 bg-slate-200" />
+        <div className="w-px h-3.5 bg-[rgba(17,24,39,0.12)]" />
 
         <button
           onClick={handleResetView}
-          className="p-1 rounded hover:bg-slate-100 hover:text-blue-600 transition-colors flex items-center gap-1 text-[11px] font-medium px-1.5"
-          title="Fit Facility / Reset View"
+          className="p-1 rounded-[4px] hover:bg-ink-raised hover:text-ink-accent transition-colors flex items-center gap-1 text-[11px] font-medium px-1.5 text-ink-primary"
+          title="Fit facility"
         >
-          <Maximize2 className="w-3 h-3" />
+          <Maximize2 className="w-3.5 h-3.5" strokeWidth={1.5} />
           <span>Fit</span>
         </button>
       </div>

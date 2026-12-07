@@ -10,6 +10,7 @@ WebSocket streaming is strictly telemetry to the UI, completely separate from th
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 import numpy as np
@@ -40,6 +41,7 @@ class SimulationManager:
 
         self.algorithm_name: str = "r2c_mappo"
         self.policy_mode: str = "heuristic"  # "heuristic" | "trained"
+        self.channel_mode: str = "gilbert_elliott"
         self.checkpoint_id: Optional[int] = None
         self.checkpoint_path: Optional[str] = None
         self.checkpoint_status: str = "not_requested"  # "not_requested" | "loaded" | "not_found" | "incompatible" | "load_error"
@@ -47,6 +49,9 @@ class SimulationManager:
         self.inference_error: Optional[str] = None
         self.fallback_active: bool = False
         self.loaded_model_metadata: Optional[Dict[str, Any]] = None
+        self._policy_cache: Dict[str, R2CMAPPOPolicy] = {}
+        self._latest_frame: Optional[Dict[str, Any]] = None
+        self._rf_link_trail: List[Dict[str, Any]] = []
 
         self.is_running: bool = False
         self.is_paused: bool = False
@@ -130,8 +135,12 @@ class SimulationManager:
             }
 
         try:
-            loaded = R2CMAPPOPolicy.load_checkpoint(resolved, load_optimizers=False)
-            loaded.set_eval_mode()
+            cache_key = str(resolved.resolve())
+            loaded = self._policy_cache.get(cache_key)
+            if loaded is None:
+                loaded = R2CMAPPOPolicy.load_checkpoint(resolved, load_optimizers=False)
+                loaded.set_eval_mode()
+                self._policy_cache[cache_key] = loaded
             if self.env is not None:
                 if loaded.config.obs_dim != self.env.observation_dim:
                     raise ValueError(
@@ -270,6 +279,7 @@ class SimulationManager:
         self.channel.reset(self.env.active_agent_ids, seed=random_seed)
 
         self.algorithm_name = algorithm
+        self.channel_mode = channel_mode
         self.policy = None
         self.policy_mode = "heuristic"
         self.checkpoint_id = None
@@ -308,14 +318,23 @@ class SimulationManager:
         self.is_paused = False
         self.speed_multiplier = 1.0
         self.latest_agent_comm_meta.clear()
+        self._rf_link_trail.clear()
+
+        # Advance 1 step immediately so connecting clients never wait on an idle frame
+        initial_frame = self.step_once()
+        self._latest_frame = initial_frame
 
         try:
             loop = asyncio.get_running_loop()
+            loop.create_task(ws_manager.broadcast_json("simulation", initial_frame))
             self.loop_task = loop.create_task(self._simulation_loop())
         except RuntimeError:
             self.loop_task = None
 
         return self.get_state()
+
+    def get_latest_frame(self) -> Optional[Dict[str, Any]]:
+        return self._latest_frame
 
     def stop_session(self) -> None:
         self.is_running = False
@@ -420,8 +439,11 @@ class SimulationManager:
             self.channel.reset(self.env.active_agent_ids, seed=next_seed)
             self.cache.reset(self.env.active_agent_ids)
             self._init_policy_buffers()
+            self._rf_link_trail.clear()
 
-        return self._build_frame()
+        frame = self._build_frame()
+        self._latest_frame = frame
+        return frame
 
     def _build_frame(self) -> Dict[str, Any]:
         assert self.env is not None and self.channel is not None
@@ -444,14 +466,14 @@ class SimulationManager:
             for idx, st in enumerate(snap.get("stations", []))
         ]
 
-        # Build comm_links from channel recent events + link reliability
+        # Build comm_links from recent events + short trail so sparse transmissions stay observable
         pos_lookup = {ag["id"]: ag["position"] for ag in snap.get("agents", [])}
-        comm_links: List[Dict[str, Any]] = []
+        current_step = int(snap.get("step", 0))
         for ev in self.channel.recent_events:
             s_id, r_id = ev["sender"], ev["receiver"]
             if s_id in pos_lookup and r_id in pos_lookup:
                 rel, _ = self.channel.link_model.get_observable_link_features(s_id, r_id, self.env.current_step)
-                comm_links.append(
+                self._rf_link_trail.append(
                     {
                         "sender": s_id,
                         "receiver": r_id,
@@ -462,8 +484,28 @@ class SimulationManager:
                         "latency_ms": ev["latency_ms"],
                         "link_reliability": round(rel, 3),
                         "weight": ev.get("weight", 1.0),
+                        "_step": current_step,
                     }
                 )
+        # Keep delivered RF links visible for 8 steps (~400ms) and drops strictly brief (2 steps)
+        self._rf_link_trail = [
+            lk
+            for lk in self._rf_link_trail
+            if 0 <= (current_step - lk["_step"]) <= (8 if lk.get("status") == "delivered" else 2)
+        ]
+        latest_pair: Dict[tuple, Dict[str, Any]] = {}
+        for lk in self._rf_link_trail:
+            if lk["sender"] in pos_lookup and lk["receiver"] in pos_lookup:
+                latest_pair[(lk["sender"], lk["receiver"])] = {
+                    **lk,
+                    "from": pos_lookup[lk["sender"]],
+                    "to": pos_lookup[lk["receiver"]],
+                    "age_steps": current_step - lk["_step"],
+                }
+        comm_links: List[Dict[str, Any]] = [
+            {k: v for k, v in item.items() if k != "_step"}
+            for item in latest_pair.values()
+        ]
 
         # Attach per-agent R2C telemetry
         for ag in snap.get("agents", []):
@@ -498,13 +540,19 @@ class SimulationManager:
 
     async def _simulation_loop(self) -> None:
         try:
+            next_tick = time.perf_counter()
             while self.is_running:
+                interval = (1.0 / max(self.fps, 1)) / max(self.speed_multiplier, 0.1)
                 if not self.is_paused and self.env:
                     frame = self.step_once()
                     await ws_manager.broadcast_json("simulation", frame)
 
-                interval = (1.0 / max(self.fps, 1)) / max(self.speed_multiplier, 0.1)
-                await asyncio.sleep(interval)
+                next_tick += interval
+                now = time.perf_counter()
+                if next_tick < now - interval:
+                    # Catch up cleanly after OS/GC pause without bursty catch-up storm
+                    next_tick = now
+                await asyncio.sleep(max(0.002, next_tick - now))
         except asyncio.CancelledError:
             pass
         except Exception as e:
@@ -531,6 +579,7 @@ class SimulationManager:
                 **base_policy_status,
                 "layout_seed": 1001,
                 "layout_preset": "medium",
+                "channel_mode": self.channel_mode,
                 "num_agents": 0,
                 "total_collisions": 0,
                 "total_messages": 0,
@@ -547,6 +596,7 @@ class SimulationManager:
             **base_policy_status,
             "layout_seed": self.env.layout.seed if self.env.layout else 1001,
             "layout_preset": self.env.layout.preset if self.env.layout else "medium",
+            "channel_mode": self.channel_mode,
             "num_agents": len(self.env.active_agent_ids),
             "total_collisions": self.env.total_collisions,
             "total_messages": self.env.total_attempted_messages,

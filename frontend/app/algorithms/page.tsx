@@ -3,38 +3,38 @@
 import { useState, useEffect } from "react";
 import { fetchAlgorithms } from "@/services/api";
 import { AlgorithmMeta } from "@/types";
-import { Cpu, Network, Radio, ShieldAlert, Layers, CheckCircle2 } from "lucide-react";
+import { Cpu, Layers, Network, Radio, ShieldAlert } from "lucide-react";
 
 const CORE_COMPONENTS = [
   {
     icon: Network,
-    title: "1. Multi-Head Peer Attention + +8D Kinematics",
+    title: "1. Multi-head peer attention & +8D kinematics",
     detail:
-      "Cross-attends over received messages plus +8D zero-byte predicted relative kinematics (rel_pos, dist, closing_speed, speed, heading).",
+      "Cross-attends over received messages plus +8D zero-byte predicted relative kinematics (rel_pos, dist, closing_speed, speed, heading)",
   },
   {
     icon: ShieldAlert,
-    title: "2. Conflict Risk & Unnormalized Freshness Gate",
+    title: "2. Conflict risk & unnormalized freshness gate",
     detail:
-      "Estimates collision hazard with smooth sigmoid(-min_clear) urgency and weights cached features by exp(-alpha * age) without normalization cancellation.",
+      "Estimates collision hazard with smooth urgency and weights cached features by exp(-alpha * age) without normalization leakage",
   },
   {
     icon: Radio,
-    title: "3. Calibrated Event-Trigger Gating + Top-K",
+    title: "3. Calibrated event trigger & adaptive top-K",
     detail:
-      "Selects top-k teammates via causal link reliability and learned routing, compressing traffic by 99.3% vs dense broadcast (10.7 msgs/ep at th=0.65).",
+      "Selects top-k teammates via causal ACK reliability and learned routing, reducing traffic by 99.3% vs dense broadcast (10.7 msgs/ep)",
   },
   {
     icon: Cpu,
-    title: "4. Raw-Reencode AoI Message Cache",
+    title: "4. Raw-reencode AoI message cache",
     detail:
-      "Stores raw quantized peer telemetry payloads and re-encodes through current policy weights at read time, preventing embedding drift across PPO updates.",
+      "Stores raw 80-byte physical payloads and re-encodes through current policy weights at read time, eliminating encoder drift",
   },
   {
     icon: Layers,
-    title: "5. CTDE PopArt + Std-Scaled Critic Clipping",
+    title: "5. CTDE critic & std-scaled clipping",
     detail:
-      "Centralized global-state critic with PopArt target normalization, scaled clipping bounds, and cosine LR annealing raising critic EV to 0.70-0.86.",
+      "Centralized global-state critic with std-scaled value bounds and cosine LR annealing raising critic EV to 0.70–0.86",
   },
 ];
 
@@ -66,45 +66,46 @@ export default function AlgorithmsPage() {
     : algorithms.filter((a) => !a.is_legacy);
 
   return (
-    <div className="flex-1 overflow-y-auto bg-slate-50 text-slate-900 select-text">
-      <div className="max-w-7xl mx-auto px-6 py-6 space-y-6">
+    <div className="flex-1 overflow-y-auto bg-[#f5f7fa] text-[#111827] select-text">
+      <div className="max-w-[1440px] mx-auto px-6 py-6 space-y-6">
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
+        <div className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[rgba(17,24,39,0.08)]">
           <div>
-            <div className="text-xs font-semibold uppercase tracking-wider text-blue-700">
-              Architecture Registry & 500K Verified Catalog
+            <div className="text-[12px] font-mono-data text-[#6b7487]">
+              Architecture registry · 500K verified catalog
             </div>
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
-              R2C-MAPPO Versions & Continuous MARL Baselines
+            <h1 className="text-[28px] leading-[1.15] font-medium text-[#111827] mt-1.5">
+              R2C-MAPPO versions & continuous MARL baselines
             </h1>
-            <p className="text-sm text-slate-600 mt-0.5">
-              Component design of the R2C-MAPPO lineage (v2 -&gt; v3.1 Champion -&gt; v3.2 Sparse -&gt; v4) and benchmarked baselines.
+            <p className="text-[14px] text-[#4b5565] mt-1">
+              Lineage across v2, v3.1, v3.2 Sparse, v4, and benchmarked communication baselines
             </p>
           </div>
-          <label className="flex items-center gap-2 text-xs text-slate-600 bg-white border border-slate-200 rounded-md px-3 py-1.5 cursor-pointer">
+
+          <label className="h-8 flex items-center gap-2 text-[13px] text-[#4b5565] bg-white border border-[rgba(17,24,39,0.12)] rounded-[8px] px-3 cursor-pointer">
             <input
               type="checkbox"
               checked={showLegacy}
               onChange={(e) => setShowLegacy(e.target.checked)}
-              className="rounded border-slate-300"
+              className="rounded border-[rgba(17,24,39,0.25)] text-[#1d4ed8] focus:ring-[#1d4ed8]/30"
             />
-            <span>Include legacy discrete-grid stubs</span>
+            <span>Include legacy discrete stubs</span>
           </label>
         </div>
 
         {/* Five Core Architectural Pillars */}
-        <div className="bg-white border border-slate-200 rounded-lg p-5">
-          <div className="flex items-center justify-between mb-4">
+        <div className="surface-card p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div>
-              <h2 className="text-sm font-bold text-slate-900">
-                R2C-MAPPO v3.1 Architecture Blueprint (E10f Champion)
+              <h2 className="text-[15px] font-medium text-[#111827]">
+                R2C-MAPPO v3.1 architecture blueprint (E10f)
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Decentralized CTDE continuous-control policy designed for imperfect, occluded, and byte-capped RF channels.
+              <p className="text-[13px] text-[#6b7487] mt-0.5">
+                Decentralized CTDE continuous-control pipeline for occluded, lossy, and byte-capped RF channels
               </p>
             </div>
-            <span className="px-2.5 py-1 rounded bg-blue-50 border border-blue-200 text-blue-800 text-[11px] font-semibold">
-              500K Rank #1 · 53.51 Return
+            <span className="text-[12px] font-mono-data text-[#1d4ed8] font-medium">
+              Rank 1 · 53.51 mean return
             </span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
@@ -113,13 +114,15 @@ export default function AlgorithmsPage() {
               return (
                 <div
                   key={comp.title}
-                  className="p-3.5 rounded-md border border-slate-200 bg-slate-50/70 space-y-1.5"
+                  className="p-4 rounded-[8px] border border-[rgba(17,24,39,0.08)] bg-[#f5f7fa] space-y-2"
                 >
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-                    <Icon className="w-3.5 h-3.5 text-blue-700 flex-shrink-0" />
+                  <div className="flex items-start gap-2 text-[13px] font-medium text-[#111827]">
+                    <span className="w-4 h-4 mt-0.5 flex items-center justify-center shrink-0">
+                      <Icon className="w-4 h-4 text-[#6b7487]" strokeWidth={1.5} />
+                    </span>
                     <span>{comp.title}</span>
                   </div>
-                  <p className="text-[11px] text-slate-600 leading-relaxed">{comp.detail}</p>
+                  <p className="text-[12px] text-[#4b5565] leading-relaxed">{comp.detail}</p>
                 </div>
               );
             })}
@@ -127,13 +130,13 @@ export default function AlgorithmsPage() {
         </div>
 
         {loading && (
-          <div className="p-8 bg-white border border-slate-200 rounded-lg text-sm text-slate-600">
-            Loading algorithm registry from backend...
+          <div className="surface-card p-6 text-[13px] text-[#6b7487]">
+            Loading algorithm registry
           </div>
         )}
 
         {error && (
-          <div className="p-4 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800">
+          <div className="surface-card p-4 border-[#dc2626]/30 text-[13px] text-[#dc2626]">
             {error}
           </div>
         )}
@@ -147,61 +150,56 @@ export default function AlgorithmsPage() {
               return (
                 <div
                   key={alg.id}
-                  className={`rounded-lg border p-5 flex flex-col justify-between gap-4 bg-white ${
-                    isChamp
-                      ? "border-blue-400 ring-1 ring-blue-100"
-                      : alg.is_proposed
-                      ? "border-sky-300"
-                      : "border-slate-200"
+                  className={`surface-card p-5 flex flex-col justify-between gap-4 ${
+                    isChamp ? "border-[#1d4ed8]/40" : ""
                   }`}
                 >
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
-                          <h3 className="text-base font-bold text-slate-900">{alg.name}</h3>
+                          <h3 className="text-[16px] font-medium text-[#111827]">{alg.name}</h3>
                           {isChamp && (
-                            <span className="px-2 py-0.5 rounded bg-blue-700 text-white text-[10px] font-semibold uppercase tracking-wide flex items-center gap-1">
-                              <CheckCircle2 className="w-3 h-3" /> Champion
+                            <span className="px-2 py-0.5 rounded-[4px] bg-[#1d4ed8] text-white text-[11px] font-mono-data">
+                              Rank 1
                             </span>
                           )}
                           {alg.is_proposed && !isChamp && (
-                            <span className="px-2 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800 text-[10px] font-semibold uppercase tracking-wide">
+                            <span className="px-2 py-0.5 rounded-[4px] bg-[#eceff4] border border-[rgba(17,24,39,0.08)] text-[#111827] text-[11px] font-mono-data">
                               Proposed
                             </span>
                           )}
                           {alg.is_legacy && (
-                            <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600 text-[10px] font-semibold uppercase tracking-wide">
-                              Legacy Stub
+                            <span className="px-2 py-0.5 rounded-[4px] bg-[#f5f7fa] border border-[rgba(17,24,39,0.08)] text-[#6b7487] text-[11px] font-mono-data">
+                              Legacy
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] font-mono-data text-slate-500 mt-0.5">
-                          id: {alg.id} · {alg.category} ·{" "}
-                          {alg.supports_communication ? "Comm-Enabled" : "No Inter-Agent Comm"}
+                        <div className="text-[12px] font-mono-data text-[#6b7487] mt-1">
+                          {alg.id} · {alg.category} · {alg.supports_communication ? "Comm-enabled" : "No comm"}
                         </div>
                       </div>
                     </div>
 
-                    <p className="text-xs text-slate-600 leading-relaxed">{alg.description}</p>
+                    <p className="text-[13px] text-[#4b5565] leading-relaxed">{alg.description}</p>
 
                     {bm && (
-                      <div className="grid grid-cols-3 gap-2 pt-1 font-mono-data text-[11px]">
-                        <div className="p-2 rounded bg-slate-50 border border-slate-200">
-                          <div className="text-[10px] text-slate-500 font-sans">12-Sc Return</div>
-                          <div className="font-bold text-slate-900 text-sm">
+                      <div className="grid grid-cols-3 gap-2.5 pt-1 font-mono-data">
+                        <div className="p-3 rounded-[8px] bg-[#f5f7fa] border border-[rgba(17,24,39,0.08)]">
+                          <div className="text-[12px] text-[#6b7487] font-sans">12-Sc return</div>
+                          <div className="text-[16px] font-medium text-[#111827] mt-0.5">
                             {bm.mean_return_12sc != null ? bm.mean_return_12sc.toFixed(2) : "—"}
                           </div>
                         </div>
-                        <div className="p-2 rounded bg-slate-50 border border-slate-200">
-                          <div className="text-[10px] text-slate-500 font-sans">Msgs / Ep</div>
-                          <div className="font-bold text-blue-700 text-sm">
+                        <div className="p-3 rounded-[8px] bg-[#f5f7fa] border border-[rgba(17,24,39,0.08)]">
+                          <div className="text-[12px] text-[#6b7487] font-sans">Msgs / ep</div>
+                          <div className="text-[16px] font-medium text-[#1d4ed8] mt-0.5">
                             {bm.msgs_per_ep != null ? bm.msgs_per_ep.toFixed(1) : "—"}
                           </div>
                         </div>
-                        <div className="p-2 rounded bg-slate-50 border border-slate-200">
-                          <div className="text-[10px] text-slate-500 font-sans">BN N=6 (256B)</div>
-                          <div className="font-bold text-emerald-700 text-sm">
+                        <div className="p-3 rounded-[8px] bg-[#f5f7fa] border border-[rgba(17,24,39,0.08)]">
+                          <div className="text-[12px] text-[#6b7487] font-sans">BN N=6 (256 B)</div>
+                          <div className="text-[16px] font-medium text-[#16a34a] mt-0.5">
                             {bm.bn_n6_bw256_return != null ? bm.bn_n6_bw256_return.toFixed(2) : "—"}
                           </div>
                         </div>
@@ -210,17 +208,17 @@ export default function AlgorithmsPage() {
                   </div>
 
                   {/* Hyperparameter Grid */}
-                  <div className="pt-3 border-t border-slate-100">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
-                      Key Configuration Parameters
+                  <div className="pt-3 border-t border-[rgba(17,24,39,0.06)]">
+                    <div className="text-[12px] text-[#6b7487] mb-2">
+                      Default configuration
                     </div>
-                    <div className="flex flex-wrap gap-1.5 font-mono-data text-[11px]">
+                    <div className="flex flex-wrap gap-1.5 font-mono-data text-[12px]">
                       {Object.entries(alg.default_params || {}).map(([k, v]) => (
                         <span
                           key={k}
-                          className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700"
+                          className="px-2 py-0.5 rounded-[4px] bg-[#f5f7fa] border border-[rgba(17,24,39,0.08)] text-[#4b5565]"
                         >
-                          {k}: <strong className="text-slate-900">{String(v)}</strong>
+                          {k}: <span className="text-[#111827] font-medium">{String(v)}</span>
                         </span>
                       ))}
                     </div>

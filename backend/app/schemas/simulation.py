@@ -54,6 +54,7 @@ class SimulationStateResponse(BaseModel):
     loaded_model_metadata: Optional[Dict[str, Any]] = None
     layout_seed: int = 1001
     layout_preset: str = "medium"
+    channel_mode: str = "gilbert_elliott"
     num_agents: int
     total_collisions: int
     total_messages: int
