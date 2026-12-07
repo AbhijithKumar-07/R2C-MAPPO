@@ -29,6 +29,14 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 async def lifespan(app: FastAPI):
     """Initializes database tables and starts default simulation session on startup."""
     init_db()
+    # Avoid PyTorch OpenMP thread thrashing on single-core cloud containers
+    if os.getenv("RENDER"):
+        try:
+            import torch
+            torch.set_num_threads(1)
+        except Exception:
+            pass
+
     # Pre-warm cached research results so /analytics & /training respond instantaneously
     try:
         routes_experiments.get_research_results()
@@ -38,7 +46,7 @@ async def lifespan(app: FastAPI):
     # Auto-initialize a live trained R2C-MAPPO v3.1 session on startup for immediate motion
     try:
         default_ckpt = "artifacts/research_suite/v3_ablations/budget_500k/E10f_v31_t024/seed_42/checkpoints/final.pt"
-        default_fps = int(os.getenv("SIM_FPS", "10" if os.getenv("RENDER") else "20"))
+        default_fps = int(os.getenv("SIM_FPS", "20"))
         sim_manager.start_session(
             algorithm="r2c_mappo_v3_1",
             policy_mode="trained",

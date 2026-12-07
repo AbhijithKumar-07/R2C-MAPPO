@@ -544,7 +544,7 @@ class SimulationManager:
             while self.is_running:
                 interval = (1.0 / max(self.fps, 1)) / max(self.speed_multiplier, 0.1)
                 if not self.is_paused and self.env:
-                    frame = self.step_once()
+                    frame = await asyncio.to_thread(self.step_once)
                     await ws_manager.broadcast_json("simulation", frame)
 
                 next_tick += interval

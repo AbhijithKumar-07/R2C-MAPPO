@@ -10,10 +10,13 @@ import {
 } from "@/types";
 
 function getApiBase() {
+  if (process.env.NEXT_PUBLIC_API_URL) {
+    return process.env.NEXT_PUBLIC_API_URL;
+  }
   if (typeof window !== "undefined") {
     return "/api";
   }
-  return process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api";
+  return "http://127.0.0.1:8000/api";
 }
 
 export async function fetchAlgorithms(): Promise<AlgorithmMeta[]> {
