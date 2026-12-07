@@ -106,12 +106,7 @@ async def websocket_training(websocket: WebSocket):
         await ws_manager.disconnect(websocket, channel="training")
 
 
-# Interactive Live Demo Viewport
-@app.get("/", response_class=HTMLResponse)
-@app.get("/demo", response_class=HTMLResponse)
-def serve_interactive_demo():
-    """Serves the standalone interactive simulation canvas."""
-    demo_file = STATIC_DIR / "demo.html"
-    if demo_file.exists():
-        return FileResponse(demo_file)
-    return HTMLResponse("<h1>Comm-MAPPO Robotics Studio API Running</h1>")
+@app.get("/")
+def root_status():
+    """Root API status endpoint."""
+    return {"service": "r2c-mappo-backend", "status": "ok", "health": "/api/health"}

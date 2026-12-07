@@ -158,8 +158,7 @@ def test_experiments_and_comparisons(client):
 def test_interactive_demo_served(client):
     response = client.get("/")
     assert response.status_code == 200
-    assert "text/html" in response.headers["content-type"]
-    assert "Communication-Efficient MARL Simulator" in response.text
+    assert response.json()["status"] == "ok"
 
 
 def test_websocket_simulation_connection(client):

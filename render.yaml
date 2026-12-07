@@ -20,10 +20,9 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "20.18.0"
-      - key: BACKEND_HOSTPORT
-        fromService:
-          type: web
-          name: r2c-mappo-backend
-          property: hostport
+      - key: BACKEND_URL
+        value: https://r2c-mappo-backend.onrender.com
+      - key: NEXT_PUBLIC_API_URL
+        value: https://r2c-mappo-backend.onrender.com/api
       - key: NEXT_PUBLIC_SIM_WS_URL
-        sync: false # Set to wss://<your-r2c-mappo-backend>.onrender.com/ws/simulation
+        value: wss://r2c-mappo-backend.onrender.com/ws/simulation
