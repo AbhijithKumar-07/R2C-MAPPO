@@ -468,24 +468,44 @@ export default function SimulationPage() {
       {/* Main Viewport + Precision Right Inspector */}
       <div className="flex-1 flex overflow-hidden relative">
         <div className="flex-1 relative bg-[#f5f7fa] flex flex-col">
-          <WarehouseCanvas
-            agents={latestFrame?.agents ?? []}
-            targets={latestFrame?.targets ?? []}
-            obstacles={latestFrame?.obstacles ?? []}
-            commLinks={latestFrame?.comm_links ?? []}
-            racks={latestFrame?.racks ?? []}
-            aisles={latestFrame?.aisles ?? []}
-            floorBounds={latestFrame?.floor_bounds}
-            viewMode={viewMode}
-            onSetViewMode={setViewMode}
-            showRays={showRays}
-            showRF={showRF}
-            showWaypoints={true}
-            showBounds={true}
-            visibilityState={EMPTY_VISIBILITY_STATE}
-            selectedRobotId={selectedRobotId}
-            onSelectRobot={setSelectedRobotId}
-          />
+          {!latestFrame ? (
+            <div className="w-full h-full flex flex-col items-center justify-center p-8 bg-[#eef2f6]">
+              <div className="w-full max-w-[680px] aspect-[16/10] rounded-[12px] bg-white border border-[rgba(17,24,39,0.08)] p-6 flex flex-col justify-between shadow-sm">
+                <div className="flex items-center justify-between">
+                  <div className="h-4 w-40 rounded-[4px] bg-[#eceff4] animate-pulse" />
+                  <div className="h-4 w-24 rounded-[4px] bg-[#eceff4] animate-pulse" />
+                </div>
+                <div className="grid grid-cols-3 gap-4 my-6 flex-1">
+                  <div className="rounded-[8px] bg-[#f5f7fa] border border-[rgba(17,24,39,0.06)] animate-pulse" />
+                  <div className="rounded-[8px] bg-[#f5f7fa] border border-[rgba(17,24,39,0.06)] animate-pulse" />
+                  <div className="rounded-[8px] bg-[#f5f7fa] border border-[rgba(17,24,39,0.06)] animate-pulse" />
+                </div>
+                <div className="flex items-center justify-between">
+                  <div className="h-3 w-32 rounded-[4px] bg-[#eceff4] animate-pulse" />
+                  <div className="h-3 w-20 rounded-[4px] bg-[#eceff4] animate-pulse" />
+                </div>
+              </div>
+            </div>
+          ) : (
+            <WarehouseCanvas
+              agents={latestFrame?.agents ?? []}
+              targets={latestFrame?.targets ?? []}
+              obstacles={latestFrame?.obstacles ?? []}
+              commLinks={latestFrame?.comm_links ?? []}
+              racks={latestFrame?.racks ?? []}
+              aisles={latestFrame?.aisles ?? []}
+              floorBounds={latestFrame?.floor_bounds}
+              viewMode={viewMode}
+              onSetViewMode={setViewMode}
+              showRays={showRays}
+              showRF={showRF}
+              showWaypoints={true}
+              showBounds={true}
+              visibilityState={EMPTY_VISIBILITY_STATE}
+              selectedRobotId={selectedRobotId}
+              onSelectRobot={setSelectedRobotId}
+            />
+          )}
 
           {/* Compact Canvas View Switcher */}
           <div className="absolute top-4 left-4 flex items-center gap-1 bg-white border border-[rgba(17,24,39,0.12)] rounded-[10px] p-1 shadow-sm text-[12px]">
@@ -530,17 +550,6 @@ export default function SimulationPage() {
             >
               RF Links
             </button>
-          </div>
-
-          <div className="absolute bottom-4 left-4 h-7 px-2.5 rounded-[8px] bg-white/95 border border-[rgba(17,24,39,0.1)] flex items-center gap-2 text-[12px] text-[#4b5565] pointer-events-none">
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                isConnected ? "bg-[#16a34a]" : "bg-[#d97706]"
-              }`}
-            />
-            <span className="font-mono-data">
-              {isConnected ? "Live 20 Hz" : "Connecting"}
-            </span>
           </div>
         </div>
 
