@@ -3,6 +3,7 @@ FastAPI Full-Stack Application Entrypoint.
 Provides REST APIs, WebSocket streaming endpoints, and interactive simulation dashboard.
 """
 
+import os
 from pathlib import Path
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -28,9 +29,16 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 async def lifespan(app: FastAPI):
     """Initializes database tables and starts default simulation session on startup."""
     init_db()
+    # Pre-warm cached research results so /analytics & /training respond instantaneously
+    try:
+        routes_experiments.get_research_results()
+    except Exception as e:
+        print(f"[Lifespan] Research cache warm note: {e}")
+
     # Auto-initialize a live trained R2C-MAPPO v3.1 session on startup for immediate motion
     try:
         default_ckpt = "artifacts/research_suite/v3_ablations/budget_500k/E10f_v31_t024/seed_42/checkpoints/final.pt"
+        default_fps = int(os.getenv("SIM_FPS", "10" if os.getenv("RENDER") else "20"))
         sim_manager.start_session(
             algorithm="r2c_mappo_v3_1",
             policy_mode="trained",
@@ -41,7 +49,7 @@ async def lifespan(app: FastAPI):
             num_dynamic_obstacles=2,
             layout_preset="medium",
             channel_mode="gilbert_elliott",
-            fps=20,
+            fps=default_fps,
             random_seed=1001,
         )
     except Exception as e:

@@ -155,12 +155,18 @@ def _collect_v3_v4_progression() -> List[Dict[str, Any]]:
     return rows
 
 
+_RESEARCH_RESULTS_CACHE: Optional[Dict[str, Any]] = None
+
+
 @router.get("/research-results")
 def get_research_results() -> Dict[str, Any]:
     """
     Returns persisted empirical 100K, 250K, 500K, Bottleneck N=6, and ablation results
-    directly from verified artifact CSV/JSON files (zero hard-coded mock benchmarks).
+    directly from verified artifact CSV/JSON files (cached in memory for instant response).
     """
+    global _RESEARCH_RESULTS_CACHE
+    if _RESEARCH_RESULTS_CACHE is not None:
+        return _RESEARCH_RESULTS_CACHE
     res_file = RESEARCH_DIR / "research_results.json"
     abl_file = ROOT_DIR / "artifacts" / "ablation" / "ablation_results.json"
 
@@ -210,6 +216,7 @@ def get_research_results() -> Dict[str, Any]:
             "ablations_and_budgets": _collect_v3_v4_progression(),
         },
     }
+    _RESEARCH_RESULTS_CACHE = payload
     return payload
 
 
