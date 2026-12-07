@@ -602,14 +602,15 @@ class WarehouseEnv:
                     blocked_boxes=closure_blocks,
                     margin=rob.radius * 0.5,
                 )
-            # Visual path strictly excludes rack & closure intersections without altering RL obs computation
-            vis_waypoints = self.layout.nav_graph.shortest_waypoints(
-                rob.pos,
-                goal_pos,
-                blocked_boxes=list(self.layout.racks) + closure_blocks,
-                margin=rob.radius * 0.25,
-            )
-            rob.planned_waypoints = [np.asarray(wp, dtype=np.float32).copy() for wp in vis_waypoints]
+            # Recompute visual rack-free path only on reset, every 5 steps, or when target changes
+            if not rob.planned_waypoints or self.current_step % 5 == 0:
+                vis_waypoints = self.layout.nav_graph.shortest_waypoints(
+                    rob.pos,
+                    goal_pos,
+                    blocked_boxes=list(self.layout.racks) + closure_blocks,
+                    margin=rob.radius * 0.25,
+                )
+                rob.planned_waypoints = [np.asarray(wp, dtype=np.float32).copy() for wp in vis_waypoints]
             if len(waypoints) > 1:
                 d0 = float(np.linalg.norm(waypoints[0] - rob.pos))
                 seg = waypoints[1] - waypoints[0]

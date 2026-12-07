@@ -118,6 +118,10 @@ export class WarehouseRenderer {
     string,
     { x: number; y: number; heading: number; speed: number }
   > = {};
+  private agentPacketState: Record<
+    string,
+    { rawX: number; rawY: number; vx: number; vy: number; arrivalMs: number }
+  > = {};
   private smoothObstacles: Record<string, { x: number; y: number; heading: number }> = {};
   private followFocus: { x: number; y: number } | null = null;
   private lastRafTimeMs: number = 0;
@@ -263,16 +267,40 @@ export class WarehouseRenderer {
 
     const activeAgentKeys = new Set(activeAgents.map((a) => a.id));
     Object.keys(this.smoothPositions).forEach((k) => {
-      if (!activeAgentKeys.has(k)) delete this.smoothPositions[k];
+      if (!activeAgentKeys.has(k)) {
+        delete this.smoothPositions[k];
+        delete this.agentPacketState[k];
+      }
     });
     activeAgents.forEach((ag) => {
       const cur = this.smoothPositions[ag.id];
       const tgtHeading = ag.heading ?? 0;
-      // Gentle velocity lead bridges remote WebSocket jitter cleanly
-      const vx = ag.velocity?.[0] ?? 0;
-      const vy = ag.velocity?.[1] ?? 0;
-      const tgtX = ag.position.x + vx * 0.025;
-      const tgtY = ag.position.y + vy * 0.025;
+      const pkt = this.agentPacketState[ag.id];
+
+      if (!pkt || Math.hypot(ag.position.x - pkt.rawX, ag.position.y - pkt.rawY) > 0.25) {
+        this.agentPacketState[ag.id] = {
+          rawX: ag.position.x,
+          rawY: ag.position.y,
+          vx: 0,
+          vy: 0,
+          arrivalMs: nowMs,
+        };
+      } else if (ag.position.x !== pkt.rawX || ag.position.y !== pkt.rawY) {
+        const dtPkt = Math.max(0.02, Math.min(0.25, (nowMs - pkt.arrivalMs) / 1000));
+        const instVx = (ag.position.x - pkt.rawX) / dtPkt;
+        const instVy = (ag.position.y - pkt.rawY) / dtPkt;
+        pkt.vx = pkt.vx * 0.4 + instVx * 0.6;
+        pkt.vy = pkt.vy * 0.4 + instVy * 0.6;
+        pkt.rawX = ag.position.x;
+        pkt.rawY = ag.position.y;
+        pkt.arrivalMs = nowMs;
+      }
+
+      const activePkt = this.agentPacketState[ag.id];
+      const sincePktSec = Math.min(0.11, Math.max(0, (nowMs - activePkt.arrivalMs) / 1000));
+      const tgtX = ag.position.x + activePkt.vx * sincePktSec;
+      const tgtY = ag.position.y + activePkt.vy * sincePktSec;
+
       if (!cur || Math.hypot(tgtX - cur.x, tgtY - cur.y) > 0.25) {
         this.smoothPositions[ag.id] = {
           x: ag.position.x,
