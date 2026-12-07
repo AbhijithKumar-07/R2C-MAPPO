@@ -261,8 +261,8 @@ export class WarehouseRenderer {
     const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
     const dtSec = this.lastRafTimeMs > 0 ? Math.min(0.05, Math.max(0.004, (nowMs - this.lastRafTimeMs) / 1000)) : 0.016;
     this.lastRafTimeMs = nowMs;
-    const posAlpha = 1 - Math.exp(-9 * dtSec);
-    const rotAlpha = 1 - Math.exp(-12 * dtSec);
+    const posAlpha = 1 - Math.exp(-6.5 * dtSec);
+    const rotAlpha = 1 - Math.exp(-10 * dtSec);
     const wrapAngleDiff = (target: number, current: number) => Math.atan2(Math.sin(target - current), Math.cos(target - current));
 
     const activeAgentKeys = new Set(activeAgents.map((a) => a.id));
@@ -297,9 +297,11 @@ export class WarehouseRenderer {
       }
 
       const activePkt = this.agentPacketState[ag.id];
-      const sincePktSec = Math.min(0.18, Math.max(0, (nowMs - activePkt.arrivalMs) / 1000));
-      const tgtX = ag.position.x + activePkt.vx * sincePktSec;
-      const tgtY = ag.position.y + activePkt.vy * sincePktSec;
+      const sincePktSec = Math.min(0.24, Math.max(0, (nowMs - activePkt.arrivalMs) / 1000));
+      const clampedVx = Math.max(-0.5, Math.min(0.5, activePkt.vx));
+      const clampedVy = Math.max(-0.5, Math.min(0.5, activePkt.vy));
+      const tgtX = ag.position.x + clampedVx * sincePktSec;
+      const tgtY = ag.position.y + clampedVy * sincePktSec;
 
       if (!cur || Math.hypot(tgtX - cur.x, tgtY - cur.y) > 0.25) {
         this.smoothPositions[ag.id] = {
