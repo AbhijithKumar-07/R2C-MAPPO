@@ -469,21 +469,15 @@ export default function SimulationPage() {
       <div className="flex-1 flex overflow-hidden relative">
         <div className="flex-1 relative bg-[#f5f7fa] flex flex-col">
           {!latestFrame ? (
-            <div className="w-full h-full flex flex-col items-center justify-center p-8 bg-[#eef2f6]">
-              <div className="w-full max-w-[680px] aspect-[16/10] rounded-[12px] bg-white border border-[rgba(17,24,39,0.08)] p-6 flex flex-col justify-between shadow-sm">
-                <div className="flex items-center justify-between">
-                  <div className="h-4 w-40 rounded-[4px] bg-[#eceff4] animate-pulse" />
-                  <div className="h-4 w-24 rounded-[4px] bg-[#eceff4] animate-pulse" />
+            <div className="w-full h-full flex items-center justify-center bg-[#f5f7fa]">
+              <div className="flex flex-col items-center gap-4">
+                <div className="relative w-10 h-10 flex items-center justify-center">
+                  <span className="absolute inset-0 rounded-full border-2 border-[rgba(17,24,39,0.08)]" />
+                  <span className="absolute inset-0 rounded-full border-2 border-t-[#1d4ed8] border-r-transparent border-b-transparent border-l-transparent animate-spin" />
                 </div>
-                <div className="grid grid-cols-3 gap-4 my-6 flex-1">
-                  <div className="rounded-[8px] bg-[#f5f7fa] border border-[rgba(17,24,39,0.06)] animate-pulse" />
-                  <div className="rounded-[8px] bg-[#f5f7fa] border border-[rgba(17,24,39,0.06)] animate-pulse" />
-                  <div className="rounded-[8px] bg-[#f5f7fa] border border-[rgba(17,24,39,0.06)] animate-pulse" />
-                </div>
-                <div className="flex items-center justify-between">
-                  <div className="h-3 w-32 rounded-[4px] bg-[#eceff4] animate-pulse" />
-                  <div className="h-3 w-20 rounded-[4px] bg-[#eceff4] animate-pulse" />
-                </div>
+                <span className="text-[12px] font-mono-data text-[#6b7487]">
+                  Initializing fleet telemetry
+                </span>
               </div>
             </div>
           ) : (
