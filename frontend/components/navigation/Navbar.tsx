@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Activity, BarChart3, Cpu, Menu, PlayCircle, X } from "lucide-react";
 import { useSimulationStore } from "@/store/simulationStore";
 import { useSimulationSocket } from "@/hooks/useSimulationSocket";
+import { fetchAlgorithms, fetchResearchResults } from "@/services/api";
 
 const WORKSPACE_LINKS = [
   { href: "/simulation", label: "Digital Twin", icon: PlayCircle },
@@ -20,6 +21,12 @@ const SUITE_LINKS = [
 export function Navbar() {
   useSimulationSocket();
   const pathname = usePathname();
+
+  // Pre-warm research & algorithm data in memory so tab switches are instantaneous
+  useEffect(() => {
+    fetchResearchResults().catch(() => {});
+    fetchAlgorithms().catch(() => {});
+  }, []);
   const isConnected = useSimulationStore((s) => s.isConnected);
   const latestFrame = useSimulationStore((s) => s.latestFrame);
   const [mobileOpen, setMobileOpen] = useState(false);

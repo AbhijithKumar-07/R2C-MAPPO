@@ -257,8 +257,8 @@ export class WarehouseRenderer {
     const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
     const dtSec = this.lastRafTimeMs > 0 ? Math.min(0.05, Math.max(0.004, (nowMs - this.lastRafTimeMs) / 1000)) : 0.016;
     this.lastRafTimeMs = nowMs;
-    const posAlpha = 1 - Math.exp(-18 * dtSec);
-    const rotAlpha = 1 - Math.exp(-16 * dtSec);
+    const posAlpha = 1 - Math.exp(-15 * dtSec);
+    const rotAlpha = 1 - Math.exp(-14 * dtSec);
     const wrapAngleDiff = (target: number, current: number) => Math.atan2(Math.sin(target - current), Math.cos(target - current));
 
     const activeAgentKeys = new Set(activeAgents.map((a) => a.id));
@@ -268,7 +268,12 @@ export class WarehouseRenderer {
     activeAgents.forEach((ag) => {
       const cur = this.smoothPositions[ag.id];
       const tgtHeading = ag.heading ?? 0;
-      if (!cur || Math.hypot(ag.position.x - cur.x, ag.position.y - cur.y) > 0.25) {
+      // Gentle velocity lead bridges remote WebSocket jitter cleanly
+      const vx = ag.velocity?.[0] ?? 0;
+      const vy = ag.velocity?.[1] ?? 0;
+      const tgtX = ag.position.x + vx * 0.015;
+      const tgtY = ag.position.y + vy * 0.015;
+      if (!cur || Math.hypot(tgtX - cur.x, tgtY - cur.y) > 0.25) {
         this.smoothPositions[ag.id] = {
           x: ag.position.x,
           y: ag.position.y,
@@ -276,8 +281,8 @@ export class WarehouseRenderer {
           speed: ag.speed ?? 0,
         };
       } else {
-        cur.x += (ag.position.x - cur.x) * posAlpha;
-        cur.y += (ag.position.y - cur.y) * posAlpha;
+        cur.x += (tgtX - cur.x) * posAlpha;
+        cur.y += (tgtY - cur.y) * posAlpha;
         cur.heading += wrapAngleDiff(tgtHeading, cur.heading) * rotAlpha;
         cur.speed += ((ag.speed ?? 0) - cur.speed) * posAlpha;
       }

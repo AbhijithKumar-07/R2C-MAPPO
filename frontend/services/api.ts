@@ -19,10 +19,24 @@ function getApiBase() {
   return "http://127.0.0.1:8000/api";
 }
 
+let _algorithmsCache: AlgorithmMeta[] | null = null;
+let _algorithmsPromise: Promise<AlgorithmMeta[]> | null = null;
+
 export async function fetchAlgorithms(): Promise<AlgorithmMeta[]> {
-  const res = await fetch(`${getApiBase()}/algorithms`);
-  if (!res.ok) throw new Error("Failed to fetch algorithm specifications");
-  return await res.json();
+  if (_algorithmsCache) return _algorithmsCache;
+  if (!_algorithmsPromise) {
+    _algorithmsPromise = fetch(`${getApiBase()}/algorithms`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error("Failed to fetch algorithm specifications");
+        const data = await res.json();
+        _algorithmsCache = data;
+        return data;
+      })
+      .finally(() => {
+        _algorithmsPromise = null;
+      });
+  }
+  return _algorithmsPromise;
 }
 
 export async function startSimulation(params: SimulationStartRequest): Promise<SimulationState> {
@@ -103,12 +117,26 @@ export interface ResearchResultsPayload {
   };
 }
 
+let _researchCache: ResearchResultsPayload | null = null;
+let _researchPromise: Promise<ResearchResultsPayload> | null = null;
+
 export async function fetchResearchResults(): Promise<ResearchResultsPayload> {
-  const res = await fetch(`${getApiBase()}/experiments/research-results`);
-  if (!res.ok) {
-    throw new Error("Failed to load persisted research results from backend");
+  if (_researchCache) return _researchCache;
+  if (!_researchPromise) {
+    _researchPromise = fetch(`${getApiBase()}/experiments/research-results`)
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error("Failed to load persisted research results from backend");
+        }
+        const data = await res.json();
+        _researchCache = data;
+        return data;
+      })
+      .finally(() => {
+        _researchPromise = null;
+      });
   }
-  return await res.json();
+  return _researchPromise;
 }
 
 export async function controlSimulation(params: {
